@@ -1,5 +1,6 @@
 import json
 import asyncio
+import base64
 import logging
 import time
 import struct
@@ -491,7 +492,7 @@ def test_chart_tool_keeps_event_loop_responsive(monkeypatch):
         await asyncio.wait_for(started.wait(), 2)
         assert not task.done()
         release.set()
-        assert (await task)[0].data == b"png"
+        assert base64.b64decode((await task).content[0].data, validate=True) == b"png"
 
     asyncio.run(run())
 
@@ -524,8 +525,15 @@ def test_mcp_http_initialize_list_and_render(caplog):
             assert {tool["name"] for tool in (await request("tools/list"))["tools"]} == {"create_chart", "list_chart_types"}
             result = await request("tools/call", {"name": "create_chart", "arguments": {"config": simple_config(), "data": DATA}})
             assert not result.get("isError")
-            assert result["content"][0]["type"] == "image"
-            assert result["content"][0]["mimeType"] == "image/png"
+            image, text = result["content"]
+            assert image["type"] == "image"
+            assert image["mimeType"] == "image/png"
+            png = base64.b64decode(image["data"], validate=True)
+            assert png.startswith(b"\x89PNG\r\n\x1a\n")
+            metadata = result["structuredContent"]
+            assert (metadata["width"], metadata["height"]) == struct.unpack(">II", png[16:24])
+            assert text["type"] == "text"
+            assert json.loads(text["text"]) == metadata
             renderer = server._renderer()
             process = renderer.process
             assert process is not None

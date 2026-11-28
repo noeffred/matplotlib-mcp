@@ -209,7 +209,9 @@ For example, a stairs chart uses one more edge than value:
 }
 ```
 
-The renderer dispatches only registered 2D `Axes` methods and setup methods. It accepts ordinary JSON values only; it does not evaluate Python, import modules, resolve object attributes, or accept arbitrary Matplotlib method names. TeX and math text are disabled. Nested `usetex`, `parse_math`, `fontproperties`, and `fname` options are rejected; use `fontdict` with ordinary family, size, weight, and color settings instead. Callable options and artist objects cannot be supplied through JSON. PNG bytes are returned as MCP image content, with dimensions and request metadata in a companion text content block.
+The renderer dispatches only registered 2D `Axes` methods and setup methods. It accepts ordinary JSON values only; it does not evaluate Python, import modules, resolve object attributes, or accept arbitrary Matplotlib method names. TeX and math text are disabled. Nested `usetex`, `parse_math`, `fontproperties`, and `fname` options are rejected; use `fontdict` with ordinary family, size, weight, and color settings instead. Callable options and artist objects cannot be supplied through JSON.
+
+`create_chart` returns the PNG as an MCP image block in `content`. Clients can read `mimeType`, `width`, `height`, `rows`, `dataBytes`, and `plotCalls` from `structuredContent`. The same metadata is available as JSON in the companion text block for clients that read `content`.
 
 When a chart call fails, the MCP error identifies the call using zero-based
 `axes[i].calls[j]` list positions and includes the method if it is allowed.

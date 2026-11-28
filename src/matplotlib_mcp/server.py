@@ -14,7 +14,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import TextContent
+from mcp.types import CallToolResult, TextContent
 
 from . import rendering
 from .errors import InputError
@@ -136,7 +136,7 @@ def list_chart_types(method: str | None = None) -> dict[str, Any]:
 
 
 @mcp.tool(name="create_chart")
-async def _create_chart_tool(config: dict[str, Any], data: dict[str, Any]) -> Any:
+async def _create_chart_tool(config: dict[str, Any], data: dict[str, Any]) -> CallToolResult:
     """Render a PNG using config {figure?, theme?: bool, axes: [{subplot?, calls: [{method, args?, kwargs?, colorbar?}]}]}.
 
     Supply data as {format: 'columns', values: {name: [...]}} (or rows/csv).
@@ -148,7 +148,13 @@ async def _create_chart_tool(config: dict[str, Any], data: dict[str, Any]) -> An
         png, metadata = await _renderer().render(config, data)
     except RenderError as exc:
         raise InputError(str(exc)) from None
-    return [Image(data=png, format="png"), TextContent(type="text", text=json.dumps(metadata, separators=(",", ":")))]
+    return CallToolResult(
+        content=[
+            Image(data=png, format="png").to_image_content(),
+            TextContent(type="text", text=json.dumps(metadata, separators=(",", ":"))),
+        ],
+        structuredContent=metadata,
+    )
 
 
 def _http_json_encoding_valid(body: bytes) -> bool:
