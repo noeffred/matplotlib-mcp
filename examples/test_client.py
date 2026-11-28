@@ -12,7 +12,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 
-async def run(server_url: str, api_key: str, output: Path) -> None:
+async def run(server_url: str, api_key: str, output: Path, *, format: str = "png") -> None:
     async with streamablehttp_client(
         server_url,
         headers={"Authorization": f"Bearer {api_key}"},
@@ -26,6 +26,7 @@ async def run(server_url: str, api_key: str, output: Path) -> None:
             result = await session.call_tool(
                 "create_chart",
                 {
+                    "format": format,
                     "config": {
                         "axes": [
                             {
@@ -57,12 +58,13 @@ async def run(server_url: str, api_key: str, output: Path) -> None:
                 raise RuntimeError("; ".join(messages))
 
             image = next((block for block in result.content if block.type == "image"), None)
-            if image is None or image.mimeType != "image/png":
-                raise RuntimeError("create_chart did not return a PNG image")
+            mime_type = "image/svg+xml" if format == "svg" else "image/png"
+            if image is None or image.mimeType != mime_type:
+                raise RuntimeError(f"create_chart did not return {mime_type}")
 
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(base64.b64decode(image.data))
-            print(f"Saved PNG preview to {output}")
+            print(f"Saved {format.upper()} preview to {output}")
 
 
 def main() -> None:
@@ -73,10 +75,15 @@ def main() -> None:
         help="MCP server endpoint (default: %(default)s)",
     )
     parser.add_argument(
+        "--format",
+        choices=("png", "svg"),
+        default="png",
+        help="output format (default: %(default)s). SVG can embed raster layers, such as imshow heatmaps",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
-        default=Path("/tmp/chart-preview.png"),
-        help="where to save the returned PNG (default: %(default)s)",
+        help="where to save the chart (default: /tmp/chart-preview.<format>)",
     )
     args = parser.parse_args()
 
@@ -84,7 +91,8 @@ def main() -> None:
     if not api_key:
         parser.error("set MCP_API_KEY to the same API key used by the server")
 
-    asyncio.run(run(args.url, api_key, args.output))
+    output = args.output or Path(f"/tmp/chart-preview.{args.format}")
+    asyncio.run(run(args.url, api_key, output, format=args.format))
 
 
 if __name__ == "__main__":

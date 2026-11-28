@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import ipaddress
 import json
@@ -10,11 +11,12 @@ import logging
 import os
 import time
 from weakref import WeakKeyDictionary
-from typing import Any
+from typing import Annotated, Any
 
-from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ImageContent, TextContent
+from pydantic import Field
 
 from . import rendering
 from .errors import InputError
@@ -135,8 +137,12 @@ def list_chart_types(name: str | None = None) -> TextContent:
 
 
 @mcp.tool(name="create_chart")
-async def _create_chart_tool(config: dict[str, Any], data: dict[str, Any]) -> CallToolResult:
-    """Render a PNG. Example arguments:
+async def _create_chart_tool(
+    config: dict[str, Any],
+    data: dict[str, Any],
+    format: Annotated[str, Field(json_schema_extra={"enum": list(rendering.CHART_MIME_TYPES)})] = "png",
+) -> CallToolResult:
+    """Render a PNG by default, or set format to 'svg' to render SVG. Example arguments:
 
     {"config":{"axes":[{"calls":[{"method":"plot","args":[{"$data":"x"},{"$data":"y"}]}]}]},
      "data":{"format":"columns","values":{"x":[1,2],"y":[2,3]}}}
@@ -144,12 +150,12 @@ async def _create_chart_tool(config: dict[str, Any], data: dict[str, Any]) -> Ca
     For unfamiliar methods, options, or subplots, get example_payload from list_chart_types(name=...).
     """
     try:
-        png, metadata = await _renderer().render(config, data)
+        image, metadata = await _renderer().render(config, data, format=format)
     except RenderError as exc:
         raise InputError(str(exc)) from None
     return CallToolResult(
         content=[
-            Image(data=png, format="png").to_image_content(),
+            ImageContent(type="image", data=base64.b64encode(image).decode("ascii"), mimeType=metadata["mimeType"]),
             TextContent(type="text", text=json.dumps(metadata, separators=(",", ":"))),
         ],
         structuredContent=metadata,

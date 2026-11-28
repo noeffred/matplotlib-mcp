@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import warnings
 from collections.abc import Iterator
@@ -91,6 +92,8 @@ class Limits:
 
 
 LIMITS = Limits.from_env()
+CHART_MIME_TYPES = {"png": "image/png", "svg": "image/svg+xml"}
+_INVALID_XML_CHARS = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]|\xef\xbf[\xbe\xbf]")
 _RENDER_LOCK = threading.RLock()
 THEME = load_theme()
 _PLOT_DATA_ARGS = {
@@ -228,7 +231,10 @@ def _prepare_data(data: Any) -> tuple[dict[str, list[Any]], int, int]:
     return normalized, nrows, len(serialized)
 
 
-def _resolve(value: Any, data: dict[str, list[Any]], cache: dict[str, np.ndarray] | None = None) -> Any:
+def _resolve(
+    value: Any, data: dict[str, list[Any]], cache: dict[str, np.ndarray] | None = None,
+    *, allow_links: bool = True,
+) -> Any:
     if cache is None:
         cache = {}
     if isinstance(value, dict):
@@ -245,14 +251,15 @@ def _resolve(value: Any, data: dict[str, list[Any]], cache: dict[str, np.ndarray
                 return cache[key]
             except (TypeError, ValueError):
                 raise InputError("referenced data must be a rectangular vector or matrix") from None
-        # No free-form objects are passed through. The only nested object is a data reference.
         if any(not isinstance(key, str) for key in value):
             raise InputError("configuration object keys must be strings")
         if set(value) & {"usetex", "parse_math", "fontproperties", "fname"}:
             raise InputError("TeX, math text, and custom font properties are not supported")
-        return {key: _resolve(item, data, cache) for key, item in value.items()}
+        if not allow_links and set(value) & {"url", "urls"}:
+            raise InputError("SVG output does not support artist hyperlinks")
+        return {key: _resolve(item, data, cache, allow_links=allow_links) for key, item in value.items()}
     if isinstance(value, list):
-        return [_resolve(item, data, cache) for item in value]
+        return [_resolve(item, data, cache, allow_links=allow_links) for item in value]
     if isinstance(value, str) and len(value) > LIMITS.label_chars and LIMITS.label_chars:
         raise InputError("a configuration string exceeds MAX_LABEL_CHARS")
     if isinstance(value, float) and not math.isfinite(value):
@@ -446,9 +453,13 @@ def _validate_config(config: Any) -> tuple[dict[str, Any], int, int, int]:
     return config, width, height, calls_total
 
 
-def _render(config: dict[str, Any], data: dict[str, list[Any]]) -> tuple[bytes, int, int]:
+def _render(config: dict[str, Any], data: dict[str, list[Any]], *, format: str = "png") -> tuple[bytes, int, int]:
+    svg = format == "svg"
+    rc = THEME.rc if config.get("theme", True) else {}
+    if svg:
+        rc = {**rc, "svg.image_inline": True}
     # rc_context changes global state, so keep its entire lifetime under the lock.
-    with _RENDER_LOCK, matplotlib.rc_context(THEME.rc if config.get("theme", True) else {}):
+    with _RENDER_LOCK, matplotlib.rc_context(rc):
         _, width, height, _ = _validate_config(config)
         # Resolve once and charge every use before creating any figures or artists.
         cache: dict[str, np.ndarray] = {}
@@ -460,8 +471,8 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]]) -> tuple[bytes, 
                 name = call["method"]
                 location = f"axes[{axis_index}].calls[{call_index}] ({name})"
                 with _error_context(location, hint="Check this call's data shapes and options in list_chart_types."):
-                    args = _resolve(call.get("args", []), data, cache)
-                    kwargs = _resolve(_validate_kwargs(name, call.get("kwargs", {})), data, cache)
+                    args = _resolve(call.get("args", []), data, cache, allow_links=not svg)
+                    kwargs = _resolve(_validate_kwargs(name, call.get("kwargs", {})), data, cache, allow_links=not svg)
                     _validate_call_resources(name, args, kwargs)
                     budget.charge(name, args, kwargs)
                     # Check the explicit x, y[, fmt] form. Other plot forms are parsed by Matplotlib.
@@ -511,13 +522,16 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]]) -> tuple[bytes, 
                 if figure_cfg.get("tight_layout", True):
                     fig.tight_layout()
             output = io.BytesIO()
+            description = "an SVG" if svg else "a PNG"
             with _error_context(
-                "PNG output",
-                hint="Matplotlib could not draw the figure as a PNG. Check the figure and chart settings.",
+                f"{format.upper()} output",
+                hint=f"Matplotlib could not draw the figure as {description}. Check the figure and chart settings.",
             ):
-                fig.savefig(output, format="png", dpi=dpi, facecolor=fig.get_facecolor())
-            png = output.getvalue()
-            return png, width, height
+                fig.savefig(output, format=format, dpi=dpi, facecolor=fig.get_facecolor())
+                image = output.getvalue()
+                if svg and _INVALID_XML_CHARS.search(image):
+                    raise InputError("SVG labels and artist options must use valid XML characters")
+            return image, width, height
         finally:
             fig.clear()
 
@@ -542,20 +556,22 @@ def _catalog(name: str | None = None) -> dict[str, Any]:
     }
 
 
-def create_chart(config: dict[str, Any], data: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+def create_chart(config: dict[str, Any], data: dict[str, Any], *, format: str = "png") -> tuple[bytes, dict[str, Any]]:
     """Render a Matplotlib-style configuration from fresh columns, JSON rows, or CSV."""
+    if not isinstance(format, str) or format not in CHART_MIME_TYPES:
+        raise InputError("format must be 'png' or 'svg'")
     try:
         columns, row_count, data_size = _prepare_data(data)
-        _, width, height, call_count = _validate_config(config)
+        _, _, _, call_count = _validate_config(config)
         with _RENDER_LOCK, warnings.catch_warnings():
             # Matplotlib warnings can echo caller-supplied labels and font names.
             warnings.simplefilter("ignore")
-            png, width, height = _render(config, columns)
+            image, width, height = _render(config, columns, format=format)
     except (InputError, MemoryError):
         raise
     except RecursionError:
         raise InputError("configuration or data is nested too deeply") from None
     except Exception:
         raise InputError("Matplotlib could not render this configuration. Check the figure and chart settings.") from None
-    metadata = {"mimeType": "image/png", "width": width, "height": height, "rows": row_count, "dataBytes": data_size, "plotCalls": call_count}
-    return png, metadata
+    metadata = {"mimeType": CHART_MIME_TYPES[format], "width": width, "height": height, "rows": row_count, "dataBytes": data_size, "plotCalls": call_count}
+    return image, metadata
