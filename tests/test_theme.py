@@ -178,16 +178,9 @@ def test_theme_flag_requires_boolean(value):
         rendering._validate_config({**simple_config(), "theme": value})
 
 
-def test_catalog_exposes_theme_and_color_options(tmp_path, monkeypatch):
-    monkeypatch.setattr(rendering, "THEME", corporate_theme(tmp_path))
-    catalog = rendering._catalog()
-    assert catalog["theme"]["configured"]
-    assert catalog["theme"]["settings"]["colors"]["palette"] == ["#003B71", "#00A6A6"]
+def test_catalog_details_expose_plot_color_options():
     for method in ("ecdf", "errorbar", "quiver"):
-        assert "color" in catalog["plot_methods"][method]["keyword_options"]
-    for method in ("set_title", "set_xlabel", "set_ylabel", "axhline", "axvline", "axhspan", "axvspan"):
-        assert "color" in catalog["setup"][method]["keyword_options"]
-    assert str(tmp_path) not in json.dumps(catalog)
+        assert "color" in rendering._catalog(method)["keyword_options"]
 
 
 @pytest.mark.parametrize("method,args", [

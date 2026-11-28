@@ -13,6 +13,7 @@ import threading
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,7 +32,7 @@ from matplotlib.figure import Figure
 
 from .complexity import Budget
 from .errors import InputError
-from .registry import PLOT_METHODS, SETUP_METHODS
+from .registry import PLOT_EXAMPLES, PLOT_METHODS, SETUP_METHODS, SUBPLOTS_EXAMPLE
 from .theme import load_theme
 
 
@@ -87,29 +88,6 @@ class Limits:
                 raise RuntimeError(f"{variable} must be a non-negative integer")
             values[field] = value
         return cls(**values)
-
-    def describe(self) -> dict[str, int | str]:
-        return {
-            name.upper(): ("disabled" if value == 0 else value)
-            for name, value in (
-                ("max_image_pixels", self.image_pixels),
-                ("max_artists", self.artists),
-                ("max_geometry", self.geometry),
-                ("max_work", self.work),
-                ("max_request_bytes", self.request_bytes),
-                ("max_data_bytes", self.data_bytes),
-                ("max_rows", self.rows),
-                ("max_columns", self.columns),
-                ("max_array_elements", self.array_elements),
-                ("max_label_chars", self.label_chars),
-                ("max_image_width", self.image_width),
-                ("max_image_height", self.image_height),
-                ("max_axes", self.axes),
-                ("max_calls", self.calls),
-                ("max_bins", self.bins),
-                ("max_contour_levels", self.contour_levels),
-            )
-        }
 
 
 LIMITS = Limits.from_env()
@@ -544,50 +522,23 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]]) -> tuple[bytes, 
             fig.clear()
 
 
-def _catalog(method: str | None = None) -> dict[str, Any]:
-    if method is not None and (not isinstance(method, str) or method not in PLOT_METHODS):
-        raise InputError("unknown plot method; call list_chart_types without a filter")
-    methods = [method] if method else list(PLOT_METHODS)
+def _catalog(name: str | None = None) -> dict[str, Any]:
+    if name is None:
+        return {"plot_methods": {name: method.summary for name, method in PLOT_METHODS.items()}}
+    if name == "subplots":
+        return {"name": name, "example_payload": deepcopy(SUBPLOTS_EXAMPLE)}
+    if not isinstance(name, str) or name not in PLOT_METHODS:
+        raise InputError("unknown chart name; call list_chart_types without a name")
+
+    method = PLOT_METHODS[name]
     return {
-        "setup": {
-            name: {
-                "positional_args": f"0..{maximum}",
-                "required_arguments": [
-                    parameter.name
-                    for parameter in inspect.signature(getattr(Axes, name)).parameters.values()
-                    if parameter.name != "self"
-                    and parameter.default is inspect.Parameter.empty
-                    and parameter.kind in {inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
-                ],
-                "keyword_options": list(options),
-            }
-            for name, (minimum, maximum, options) in SETUP_METHODS.items()
-        },
-        "plot_methods": {
-            name: {
-                "description": PLOT_METHODS[name].summary,
-                "native_signature": PLOT_METHODS[name].args,
-                "data_required": _PLOT_DATA_ARGS[name],
-                "keyword_options": list(PLOT_METHODS[name].kwargs),
-                "example": PLOT_METHODS[name].example,
-            }
-            for name in methods
-        },
-        "configuration": {
-            "theme": "Optional boolean, default true. Set false to disable the server theme for this chart. Explicit kwargs override theme defaults.",
-            "axes": "List of {subplot: [nrows,ncols,index], projection?: 'polar', calls: [{method,args,kwargs,colorbar?}]}",
-            "figure": "Optional {figsize: [width,height], dpi, facecolor, suptitle, tight_layout}",
-            "data_reference": "Use the exact object {\"$data\": \"column_name\"} inside args or kwargs. Vectors and matrices are supported.",
-            "setup_methods": "Each axes also accepts native set_title/set_xlabel/set_ylabel/set_xlim/set_ylim/set_xscale/set_yscale/set_xticks/set_yticks/set_xticklabels/set_yticklabels/grid/legend/axhline/axvline/axhspan/axvspan calls.",
-        },
-        "data_formats": {
-            "columns": {"format": "columns", "values": {"x": [1, 2], "y": [3, 4]}},
-            "rows": {"format": "rows", "rows": [{"x": 1, "y": 3}, {"x": 2, "y": 4}]},
-            "csv": {"format": "csv", "csv": "x,y\n1,3\n2,4"},
-        },
-        "figure_defaults": {"figsize": [8, 5], "dpi": 100},
-        "theme": THEME.describe(),
-        "limits": LIMITS.describe(),
+        "name": name,
+        "description": method.summary,
+        "native_signature": method.args,
+        "data_required": _PLOT_DATA_ARGS[name],
+        "keyword_options": list(method.kwargs),
+        "example": method.example,
+        "example_payload": deepcopy(PLOT_EXAMPLES[name]),
     }
 
 

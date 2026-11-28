@@ -47,10 +47,10 @@ def test_accepts_each_fresh_data_format(data):
     assert (width, height) == (240, 160)
 
 
-def test_catalog_is_backed_by_registry():
-    catalog = rendering._catalog()
-    assert set(catalog["plot_methods"]) == set(PLOT_METHODS)
-    assert all(item["data_required"] and item["example"] for item in catalog["plot_methods"].values())
+def test_catalog_overview_only_lists_method_names_and_descriptions():
+    assert rendering._catalog() == {
+        "plot_methods": {name: method.summary for name, method in PLOT_METHODS.items()},
+    }
 
 
 @pytest.mark.parametrize(("call", "data", "expected"), [
@@ -184,45 +184,32 @@ def test_subplot_and_polar_composition_renders():
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
 
 
-@pytest.mark.parametrize("method,args", [
-    ("plot", ["x", "y"]), ("scatter", ["x", "y"]), ("bar", ["x", "y"]),
-    ("barh", ["x", "y"]), ("step", ["x", "y"]), ("stem", ["x", "y"]),
-    ("stairs", ["y", "edges"]), ("fill", ["x", "y"]),
-    ("fill_between", ["x", "y", "y2"]), ("fill_betweenx", ["y", "x", "x2"]),
-    ("stackplot", ["x", "y", "y2"]), ("hist", ["y"]), ("boxplot", [["y"]]),
-    ("violinplot", [["y"]]), ("eventplot", [["y"]]), ("ecdf", ["y"]),
-    ("errorbar", ["x", "y"]), ("hist2d", ["x", "y"]), ("hexbin", ["x", "y"]),
-    ("pie", ["y"]), ("imshow", ["z"]), ("pcolormesh", ["xg", "yg", "z"]),
-    ("contour", ["xg", "yg", "z"]), ("contourf", ["xg", "yg", "z"]),
-    ("quiver", ["xg", "yg", "u", "v"]), ("barbs", ["xg", "yg", "u", "v"]),
-    ("streamplot", ["xshort", "yshort", "u", "v"]),
-    ("triplot", ["xt", "yt"]), ("tripcolor", ["xt", "yt", "zt"]),
-    ("tricontour", ["xt", "yt", "zt"]), ("tricontourf", ["xt", "yt", "zt"]),
-])
-def test_every_registered_chart_method_renders(method, args):
-    data = {
-        "x": [0, 1, 2, 3], "x2": [1, 2, 3, 4], "y": [1, 3, 2, 4],
-        "y2": [2, 4, 3, 5], "edges": [0, 1, 2, 3, 4],
-        "xshort": [0, 1, 2], "yshort": [0, 1, 2],
-        "xg": [[0, 1, 2], [0, 1, 2], [0, 1, 2]],
-        "yg": [[0, 0, 0], [1, 1, 1], [2, 2, 2]],
-        "z": [[1, 2, 3], [2, 3, 4], [3, 4, 5]],
-        "u": [[1, 1, 1], [1, 1, 1], [1, 1, 1]],
-        "v": [[0, 0, 0], [1, 1, 1], [0, 0, 0]],
-        "xt": [0, 1, 0, 1], "yt": [0, 0, 1, 1], "zt": [1, 2, 3, 4],
-    }
+@pytest.mark.parametrize("name", [*PLOT_METHODS, "subplots"])
+def test_published_chart_examples_render_after_json_round_trip(name):
+    detail = rendering._catalog(name)
+    assert detail["name"] == name
+    payload = json.loads(json.dumps(detail["example_payload"], allow_nan=False))
+    assert set(payload) == {"config", "data"}
+    axes = payload["config"]["axes"]
+    if name == "subplots":
+        assert [axis["subplot"] for axis in axes] == [[1, 2, 1], [1, 2, 2]]
+        assert [axis["calls"][0]["method"] for axis in axes] == ["plot", "scatter"]
+    else:
+        assert detail["example"] == PLOT_METHODS[name].example
+        assert detail["keyword_options"] == list(PLOT_METHODS[name].kwargs)
+        assert axes[0]["calls"][0]["method"] == name
+        if name == "imshow":
+            assert axes[0]["calls"][0]["colorbar"] is True
+        if name == "scatter":
+            call = axes[0]["calls"][0]
+            assert call["args"][0] == {"$data": "x"}
+            assert call["kwargs"]["c"] == {"$data": "value"}
 
-    def reference(value):
-        if isinstance(value, list):
-            return [reference(item) for item in value]
-        return {"$data": value}
-
-    config = {
-        "figure": {"figsize": [2, 1.5], "dpi": 60},
-        "axes": [{"calls": [{"method": method, "args": [reference(item) for item in args]}]}],
-    }
-    result = rendering.create_chart(config, {"format": "columns", "values": data})
-    assert result[0].startswith(b"\x89PNG\r\n\x1a\n")
+    png, metadata = rendering.create_chart(**payload)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    width, height = struct.unpack(">II", png[16:24])
+    assert (width, height) == (metadata["width"], metadata["height"])
+    assert width > 0 and height > 0
 
 
 def test_api_key_and_request_size_middleware():
@@ -426,11 +413,6 @@ def test_matplotlib_warnings_do_not_expose_chart_labels(capsys, caplog):
     assert "Glyph" not in capsys.readouterr().err
 
 
-def test_catalog_csv_example_is_usable():
-    columns, rows, _ = rendering._prepare_data(rendering._catalog()["data_formats"]["csv"])
-    assert rows == 2 and columns == {"x": [1, 2], "y": [3, 4]}
-
-
 def test_middleware_replays_body_then_waits_for_real_disconnect():
     async def run():
         delivered = []
@@ -523,7 +505,19 @@ def test_mcp_http_initialize_list_and_render(caplog):
             })
             assert initialized["serverInfo"]["name"] == "Matplotlib Charts"
             assert {tool["name"] for tool in (await request("tools/list"))["tools"]} == {"create_chart", "list_chart_types"}
-            result = await request("tools/call", {"name": "create_chart", "arguments": {"config": simple_config(), "data": DATA}})
+
+            overview = await request("tools/call", {"name": "list_chart_types"})
+            assert not overview.get("isError")
+            assert "structuredContent" not in overview
+            overview_content, = overview["content"]
+            assert json.loads(overview_content["text"]) == rendering._catalog()
+
+            detail = await request("tools/call", {"name": "list_chart_types", "arguments": {"name": "scatter"}})
+            assert not detail.get("isError")
+            assert "structuredContent" not in detail
+            detail_content, = detail["content"]
+            arguments = json.loads(detail_content["text"])["example_payload"]
+            result = await request("tools/call", {"name": "create_chart", "arguments": arguments})
             assert not result.get("isError")
             image, text = result["content"]
             assert image["type"] == "image"

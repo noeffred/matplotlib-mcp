@@ -166,13 +166,18 @@ by the particular method; for example:
 {"method": "errorbar", "args": [[1, 2], [3, 4]], "kwargs": {"color": "#003B71"}}
 ```
 
-`list_chart_types` reports the active theme's colors/font settings, opt-out
-instructions, and each method's color options. It does not expose theme or font
-file paths. Chart requests cannot load font files or supply a theme file.
+Chart requests cannot load font files or supply a theme file.
 
 ## Tools
 
-`list_chart_types` returns every exposed Matplotlib plotting method, its expected input shape, accepted keyword options, an example, the shared configuration format, all setup methods, and effective resource limits. Pass `method="scatter"` to inspect one chart method.
+- `list_chart_types()` returns a `plot_methods` map with one short description per method.
+- `list_chart_types(name="scatter")` returns scatter's input shape, keyword options, native example, and a runnable `example_payload`.
+- `list_chart_types(name="subplots")` returns a runnable `example_payload` with two panels.
+
+The catalog returns one MCP text block containing JSON. For a detail response, pass
+the decoded `example_payload` object as the arguments to `create_chart`.
+The `imshow` example shows a colorbar and the `scatter` example uses named data
+references in both positional and keyword arguments.
 
 `create_chart` accepts a `config` and one `data` object. Config supports optional `theme` (boolean, default `true`), `figure`, and required `axes`. Its configuration uses Matplotlib method names and their `args`/`kwargs`:
 
@@ -209,7 +214,29 @@ For example, a stairs chart uses one more edge than value:
 }
 ```
 
+### Axes setup
+
+Each entry in `config.axes` holds a `calls` list, an optional
+`subplot: [rows, columns, index]`, and an optional `projection: "polar"`.
+Subplot indices start at 1. Give each panel its own index in the same grid.
+Set `colorbar: true` on calls to `scatter`, `hist2d`, `hexbin`, `imshow`,
+`pcolormesh`, `contour`, `contourf`, `tripcolor`, `tricontour`, or `tricontourf`.
+
+Setup calls use the same `method`, `args`, and `kwargs` fields as plot calls.
+
+| Purpose | Methods |
+| --- | --- |
+| Titles and labels | `set_title`, `set_xlabel`, `set_ylabel` |
+| Limits and scales | `set_xlim`, `set_ylim`, `set_xscale`, `set_yscale` |
+| Ticks and tick labels | `set_xticks`, `set_yticks`, `set_xticklabels`, `set_yticklabels` |
+| Grid and legend | `grid`, `legend` |
+| Reference lines and spans | `axhline`, `axvline`, `axhspan`, `axvspan` |
+
+See `SETUP_METHODS` in the [registry](src/matplotlib_mcp/registry.py) for accepted keyword options.
+
 The renderer dispatches only registered 2D `Axes` methods and setup methods. It accepts ordinary JSON values only; it does not evaluate Python, import modules, resolve object attributes, or accept arbitrary Matplotlib method names. TeX and math text are disabled. Nested `usetex`, `parse_math`, `fontproperties`, and `fname` options are rejected; use `fontdict` with ordinary family, size, weight, and color settings instead. Callable options and artist objects cannot be supplied through JSON.
+
+### Results and errors
 
 `create_chart` returns the PNG as an MCP image block in `content`. Clients can read `mimeType`, `width`, `height`, `rows`, `dataBytes`, and `plotCalls` from `structuredContent`. The same metadata is available as JSON in the companion text block for clients that read `content`.
 
@@ -217,7 +244,6 @@ When a chart call fails, the MCP error identifies the call using zero-based
 `axes[i].calls[j]` list positions and includes the method if it is allowed.
 For example, `axes[1].calls[2] (plot) - x and y must have the same number of rows.`
 points to the third call in the second entry in `config.axes`.
-The grid position in `subplot: [nrows, ncols, index]` starts at 1.
 Error messages omit chart data and native exception text.
 
 ## Limits
@@ -253,7 +279,7 @@ The total pixel budget applies in addition to width and height. Default 800 × 5
 
 ### Renderer supervision
 
-Production requires Linux with `RLIMIT_AS`. These settings must be **positive integers**; zero cannot disable supervision. Their effective values are included in `list_chart_types` under `rendering`.
+Production requires Linux with `RLIMIT_AS`. Use positive integers for these settings.
 
 | Environment variable | Default | Meaning |
 | --- | ---: | --- |

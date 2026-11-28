@@ -127,22 +127,21 @@ mcp = FastMCP(
 )
 
 
-@mcp.tool()
-def list_chart_types(method: str | None = None) -> dict[str, Any]:
-    """List permitted Matplotlib methods, required data, options, and examples."""
-    catalog = rendering._catalog(method)
-    catalog["rendering"] = {name: getattr(SETTINGS, name) for name in SETTINGS.__dataclass_fields__}
-    return catalog
+@mcp.tool(structured_output=False)
+def list_chart_types(name: str | None = None) -> TextContent:
+    """List chart names, or get one chart's options and example. Use 'subplots' for a multi-panel example."""
+    catalog = rendering._catalog(name)
+    return TextContent(type="text", text=json.dumps(catalog, separators=(",", ":")))
 
 
 @mcp.tool(name="create_chart")
 async def _create_chart_tool(config: dict[str, Any], data: dict[str, Any]) -> CallToolResult:
-    """Render a PNG using config {figure?, theme?: bool, axes: [{subplot?, calls: [{method, args?, kwargs?, colorbar?}]}]}.
+    """Render a PNG. Example arguments:
 
-    Supply data as {format: 'columns', values: {name: [...]}} (or rows/csv).
-    Use {'$data': 'name'} in args/kwargs. Call list_chart_types for options and examples.
-    The server theme applies by default; use theme=false to opt out. Set native color,
-    colors, or cmap kwargs where supported to override defaults; see list_chart_types.
+    {"config":{"axes":[{"calls":[{"method":"plot","args":[{"$data":"x"},{"$data":"y"}]}]}]},
+     "data":{"format":"columns","values":{"x":[1,2],"y":[2,3]}}}
+
+    For unfamiliar methods, options, or subplots, get example_payload from list_chart_types(name=...).
     """
     try:
         png, metadata = await _renderer().render(config, data)
