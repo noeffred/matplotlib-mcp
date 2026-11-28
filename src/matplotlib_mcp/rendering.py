@@ -11,6 +11,8 @@ import math
 import os
 import threading
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -282,14 +284,27 @@ def _resolve(value: Any, data: dict[str, list[Any]], cache: dict[str, np.ndarray
     raise InputError("configuration values must be JSON scalars, arrays, or $data references")
 
 
+@contextmanager
+def _error_context(location: str, *, hint: str | None = None) -> Iterator[None]:
+    try:
+        yield
+    except InputError as exc:
+        raise InputError(f"{location} - {exc}") from None
+    except (MemoryError, RecursionError):
+        raise
+    except Exception:
+        if hint is None:
+            raise
+        # Native exceptions can include values from the request.
+        raise InputError(f"{location} - {hint}") from None
+
+
 def _validate_kwargs(method: str, kwargs: Any) -> dict[str, Any]:
     if not isinstance(kwargs, dict):
         raise InputError("call kwargs must be an object")
     allowed = PLOT_METHODS[method].kwargs if method in PLOT_METHODS else SETUP_METHODS[method][2]
-    extra = set(kwargs) - set(allowed)
-    if extra:
-        key = sorted(extra)[0]
-        raise InputError(f"unsupported option {key!r} for {method}; see list_chart_types")
+    if set(kwargs) - set(allowed):
+        raise InputError("unsupported option in kwargs. See list_chart_types for accepted options.")
     if method in {"set_xscale", "set_yscale"}:
         scale = kwargs.get("value")
         if scale is not None and (not isinstance(scale, str) or scale not in {"linear", "log", "symlog", "logit", "function", "functionlog"}):
@@ -395,52 +410,58 @@ def _validate_config(config: Any) -> tuple[dict[str, Any], int, int, int]:
     calls_total = 0
     grid = None
     positions: set[int] = set()
-    for axis in axes:
-        if not isinstance(axis, dict) or set(axis) - {"subplot", "projection", "calls"}:
-            raise InputError("each axes entry supports subplot, projection, and calls")
-        subplot = axis.get("subplot", [1, 1, 1])
-        if not isinstance(subplot, list) or len(subplot) != 3 or any(type(v) is not int or v < 1 for v in subplot):
-            raise InputError("subplot must be [nrows, ncols, index] using positive integers")
-        nrows, ncols, index = subplot
-        _check_limit(nrows * ncols, LIMITS.axes, "subplot grid cells")
-        if index > nrows * ncols:
-            raise InputError("subplot index must fit within its grid")
-        if grid is None:
-            grid = (nrows, ncols)
-        elif grid != (nrows, ncols):
-            raise InputError("all subplot entries must use the same grid")
-        if index in positions:
-            raise InputError("subplot indices must be unique")
-        positions.add(index)
-        projection = axis.get("projection", "rectilinear")
-        if not isinstance(projection, str) or projection not in {"rectilinear", "polar"}:
-            raise InputError("projection must be rectilinear or polar")
-        calls = axis.get("calls")
-        if not isinstance(calls, list) or not calls:
-            raise InputError("each axes entry requires a non-empty calls list")
+    for axis_index, axis in enumerate(axes):
+        axis_location = f"axes[{axis_index}]"
+        with _error_context(axis_location):
+            if not isinstance(axis, dict) or set(axis) - {"subplot", "projection", "calls"}:
+                raise InputError("each axes entry supports subplot, projection, and calls")
+            subplot = axis.get("subplot", [1, 1, 1])
+            if not isinstance(subplot, list) or len(subplot) != 3 or any(type(v) is not int or v < 1 for v in subplot):
+                raise InputError("subplot must be [nrows, ncols, index] using positive integers")
+            nrows, ncols, index = subplot
+            _check_limit(nrows * ncols, LIMITS.axes, "subplot grid cells")
+            if index > nrows * ncols:
+                raise InputError("subplot index must fit within its grid")
+            if grid is None:
+                grid = (nrows, ncols)
+            elif grid != (nrows, ncols):
+                raise InputError("all subplot entries must use the same grid")
+            if index in positions:
+                raise InputError("subplot indices must be unique")
+            positions.add(index)
+            projection = axis.get("projection", "rectilinear")
+            if not isinstance(projection, str) or projection not in {"rectilinear", "polar"}:
+                raise InputError("projection must be rectilinear or polar")
+            calls = axis.get("calls")
+            if not isinstance(calls, list) or not calls:
+                raise InputError("each axes entry requires a non-empty calls list")
         calls_total += len(calls)
-        for call in calls:
-            if not isinstance(call, dict) or set(call) - {"method", "args", "kwargs", "colorbar"}:
-                raise InputError("each call supports method, args, kwargs, and optional colorbar")
+        for call_index, call in enumerate(calls):
+            location = f"{axis_location}.calls[{call_index}]"
+            if not isinstance(call, dict):
+                raise InputError(f"{location} - each call must be an object")
             method = call.get("method")
             if not isinstance(method, str) or (method not in PLOT_METHODS and method not in SETUP_METHODS):
-                raise InputError("method is not supported; call list_chart_types to see allowed methods")
-            args = call.get("args", [])
-            if not isinstance(args, list):
-                raise InputError("call args must be an array")
-            kwargs = _validate_kwargs(method, call.get("kwargs", {}))
-            if method in SETUP_METHODS:
-                _, maximum, _ = SETUP_METHODS[method]
-                if len(args) > maximum:
-                    raise InputError(f"{method} accepts at most {maximum} positional arguments")
-                try:
-                    inspect.signature(getattr(Axes, method)).bind(None, *args, **kwargs)
-                except TypeError:
-                    raise InputError(f"{method} requires valid positional or keyword arguments; see list_chart_types") from None
-            if not isinstance(call.get("colorbar", False), bool):
-                raise InputError("colorbar must be boolean")
-            if call.get("colorbar", False) and method not in {"scatter", "hist2d", "hexbin", "imshow", "pcolormesh", "contour", "contourf", "tripcolor", "tricontour", "tricontourf"}:
-                raise InputError("colorbar is only supported for scalar mappable plot methods")
+                raise InputError(f"{location} - method is not supported. See list_chart_types for allowed methods.")
+            with _error_context(f"{location} ({method})"):
+                if set(call) - {"method", "args", "kwargs", "colorbar"}:
+                    raise InputError("each call supports method, args, kwargs, and optional colorbar")
+                args = call.get("args", [])
+                if not isinstance(args, list):
+                    raise InputError("call args must be an array")
+                kwargs = _validate_kwargs(method, call.get("kwargs", {}))
+                if method in SETUP_METHODS:
+                    _, maximum, _ = SETUP_METHODS[method]
+                    if len(args) > maximum:
+                        raise InputError(f"accepts at most {maximum} positional arguments")
+                    try:
+                        inspect.signature(getattr(Axes, method)).bind(None, *args, **kwargs)
+                    except TypeError:
+                        raise InputError("requires valid positional or keyword arguments. See list_chart_types.") from None
+                if not isinstance(call.get("colorbar", False), bool):
+                    raise InputError("colorbar must be boolean")
+                if call.get("colorbar", False) and method not in {"scatter", "hist2d", "hexbin", "imshow", "pcolormesh", "contour", "contourf", "tripcolor", "tricontour", "tricontourf"}:
+                    raise InputError("colorbar is only supported for scalar mappable plot methods")
     _check_limit(calls_total, LIMITS.calls, "plot call count")
     if grid and grid[0] * grid[1] < len(axes):
         raise InputError("subplot grid has fewer cells than axes entries")
@@ -455,44 +476,68 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]]) -> tuple[bytes, 
         cache: dict[str, np.ndarray] = {}
         prepared = []
         budget = Budget(LIMITS)
-        for axis in config["axes"]:
+        for axis_index, axis in enumerate(config["axes"]):
             calls = []
-            for call in axis["calls"]:
+            for call_index, call in enumerate(axis["calls"]):
                 name = call["method"]
-                args = _resolve(call.get("args", []), data, cache)
-                kwargs = _resolve(_validate_kwargs(name, call.get("kwargs", {})), data, cache)
-                _validate_call_resources(name, args, kwargs)
-                budget.charge(name, args, kwargs)
-                calls.append((call, args, kwargs))
+                location = f"axes[{axis_index}].calls[{call_index}] ({name})"
+                with _error_context(location, hint="Check this call's data shapes and options in list_chart_types."):
+                    args = _resolve(call.get("args", []), data, cache)
+                    kwargs = _resolve(_validate_kwargs(name, call.get("kwargs", {})), data, cache)
+                    _validate_call_resources(name, args, kwargs)
+                    budget.charge(name, args, kwargs)
+                    # Check the explicit x, y[, fmt] form. Other plot forms are parsed by Matplotlib.
+                    if (
+                        name == "plot"
+                        and (len(args) == 2 or (len(args) == 3 and isinstance(args[2], str)))
+                        and isinstance(args[0], (list, np.ndarray))
+                        and isinstance(args[1], (list, np.ndarray))
+                        and len(args[0]) != len(args[1])
+                    ):
+                        raise InputError("x and y must have the same number of rows.")
+                calls.append((location, call, args, kwargs))
             prepared.append(calls)
         figure_cfg = config.get("figure", {})
         figsize = figure_cfg.get("figsize", [8, 5])
         dpi = figure_cfg.get("dpi", 100)
-        fig = Figure(figsize=figsize, dpi=dpi, facecolor=figure_cfg.get("facecolor"))
-        FigureCanvasAgg(fig)
+        with _error_context("figure setup", hint="Matplotlib could not create the figure. Check the figure settings."):
+            fig = Figure(figsize=figsize, dpi=dpi, facecolor=figure_cfg.get("facecolor"))
+            FigureCanvasAgg(fig)
         try:
-            for axes_cfg, calls in zip(config["axes"], prepared):
+            for axis_index, (axes_cfg, calls) in enumerate(zip(config["axes"], prepared)):
                 nr, nc, index = axes_cfg.get("subplot", [1, 1, 1])
-                ax = fig.add_subplot(nr, nc, index, projection=axes_cfg.get("projection"))
-                for call, args, kwargs in calls:
-                    name = call["method"]
-                    if name in PLOT_METHODS:
-                        result = getattr(ax, name)(*args, **kwargs)
+                with _error_context(
+                    f"axes[{axis_index}]",
+                    hint="Matplotlib could not create the subplot. Check its settings.",
+                ):
+                    ax = fig.add_subplot(nr, nc, index, projection=axes_cfg.get("projection"))
+                for location, call, args, kwargs in calls:
+                    with _error_context(
+                        location,
+                        hint="Matplotlib rejected this call. Check the arguments and options in list_chart_types.",
+                    ):
+                        result = getattr(ax, call["method"])(*args, **kwargs)
                         if call.get("colorbar", False):
                             target = result
                             if isinstance(result, tuple):
                                 target = next((item for item in result if hasattr(item, "get_array")), None)
                             if target is None or not hasattr(target, "get_array"):
-                                raise InputError(f"{name} did not return a colorbar-compatible mappable")
+                                raise InputError("the call did not return a colorbar-compatible mappable")
                             fig.colorbar(target, ax=ax)
-                    else:
-                        getattr(ax, name)(*args, **kwargs)
-            if figure_cfg.get("suptitle"):
-                fig.suptitle(figure_cfg["suptitle"])
-            if figure_cfg.get("tight_layout", True):
-                fig.tight_layout()
+            with _error_context(
+                "figure layout",
+                hint="Matplotlib could not lay out the figure. Check the figure and subplot settings.",
+            ):
+                if figure_cfg.get("suptitle"):
+                    fig.suptitle(figure_cfg["suptitle"])
+                if figure_cfg.get("tight_layout", True):
+                    fig.tight_layout()
             output = io.BytesIO()
-            fig.savefig(output, format="png", dpi=dpi, facecolor=fig.get_facecolor())
+            with _error_context(
+                "PNG output",
+                hint="Matplotlib could not draw the figure as a PNG. Check the figure and chart settings.",
+            ):
+                fig.savefig(output, format="png", dpi=dpi, facecolor=fig.get_facecolor())
             png = output.getvalue()
             return png, width, height
         finally:
@@ -559,8 +604,7 @@ def create_chart(config: dict[str, Any], data: dict[str, Any]) -> tuple[bytes, d
         raise
     except RecursionError:
         raise InputError("configuration or data is nested too deeply") from None
-    except Exception as exc:
-        # Do not include exception messages: Matplotlib may include caller-supplied labels/data.
-        raise InputError(f"Matplotlib could not render this configuration ({type(exc).__name__})") from None
+    except Exception:
+        raise InputError("Matplotlib could not render this configuration. Check the figure and chart settings.") from None
     metadata = {"mimeType": "image/png", "width": width, "height": height, "rows": row_count, "dataBytes": data_size, "plotCalls": call_count}
     return png, metadata

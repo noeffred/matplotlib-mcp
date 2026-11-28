@@ -52,6 +52,99 @@ def test_catalog_is_backed_by_registry():
     assert all(item["data_required"] and item["example"] for item in catalog["plot_methods"].values())
 
 
+@pytest.mark.parametrize(("call", "data", "expected"), [
+    (
+        {"method": "private-marker"},
+        DATA,
+        "axes[1].calls[2] - method is not supported",
+    ),
+    (
+        {"method": "plot", "private-marker": True},
+        DATA,
+        "axes[1].calls[2] (plot) - each call supports method, args, kwargs, and optional colorbar",
+    ),
+    (
+        {"method": "plot", "kwargs": {"private-marker": True}},
+        DATA,
+        "axes[1].calls[2] (plot) - unsupported option",
+    ),
+    (
+        {"method": "set_xlabel"},
+        DATA,
+        "axes[1].calls[2] (set_xlabel) - requires valid positional or keyword arguments",
+    ),
+    (
+        {"method": "plot", "args": [{"$data": "private-marker"}]},
+        DATA,
+        "axes[1].calls[2] (plot) - a $data reference names a missing column",
+    ),
+    (
+        {"method": "plot", "args": [[1, 2], ["private-marker"], "o-"]},
+        DATA,
+        "axes[1].calls[2] (plot) - x and y must have the same number of rows.",
+    ),
+    (
+        {"method": "plot", "args": [{"$data": "x"}, {"$data": "private-marker"}]},
+        {"format": "columns", "values": {"x": [1, 2], "y": [3, 4], "private-marker": [3]}},
+        "axes[1].calls[2] (plot) - x and y must have the same number of rows.",
+    ),
+    (
+        {"method": "hist", "args": [[1, 2]], "kwargs": {"bins": 1_000_000_000}},
+        DATA,
+        "axes[1].calls[2] (hist) - histogram bins exceeds the configured limit",
+    ),
+])
+def test_chart_call_validation_reports_safe_location(call, data, expected, monkeypatch):
+    config = simple_config()
+    config["axes"][0]["subplot"] = [1, 3, 3]
+    config["axes"].append({
+        "subplot": [1, 3, 2],
+        "calls": [{"method": "grid"}, {"method": "set_title", "args": ["private-marker"]}, call],
+    })
+    monkeypatch.setattr(rendering, "Figure", lambda **kwargs: pytest.fail("created a figure"))
+
+    with pytest.raises(rendering.InputError) as error:
+        rendering.create_chart(config, data)
+
+    assert str(error.value).startswith(expected)
+    assert "private-marker" not in str(error.value)
+
+
+@pytest.mark.parametrize("args", [
+    [[1, 2]],
+    [[1, 2], "o-"],
+    [[1, 2], [[3, 4], [5, 6]], "o-"],
+    [[1, 2], "o-", [3, 4, 5]],
+    [[1, 2], [3, 4], "o-", [1, 2, 3], [4, 5, 6]],
+])
+def test_valid_line_plot_argument_forms(args):
+    png, _ = rendering.create_chart(simple_config(args=args), DATA)
+
+    assert png.startswith(b"\x89PNG")
+
+
+def test_png_output_error_reports_safe_stage(monkeypatch):
+    def fail_to_draw(*args, **kwargs):
+        raise RuntimeError("private-marker")
+
+    monkeypatch.setattr(rendering.Figure, "savefig", fail_to_draw)
+    with pytest.raises(rendering.InputError) as error:
+        rendering.create_chart(simple_config(), DATA)
+
+    assert str(error.value).startswith("PNG output - Matplotlib could not draw the figure")
+    assert "axes[" not in str(error.value)
+    assert "private-marker" not in str(error.value)
+
+
+def test_native_memory_error_propagates_to_worker(monkeypatch):
+    def fail_to_plot(*args, **kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(rendering.Axes, "plot", fail_to_plot)
+    with pytest.raises(MemoryError):
+        rendering.create_chart(simple_config(), DATA)
+
+
 def test_unknown_method_is_rejected_before_dispatch():
     cfg = simple_config()
     cfg["axes"][0]["calls"][0]["method"] = "__import__"
@@ -403,7 +496,8 @@ def test_chart_tool_keeps_event_loop_responsive(monkeypatch):
     asyncio.run(run())
 
 
-def test_mcp_http_initialize_list_and_render():
+def test_mcp_http_initialize_list_and_render(caplog):
+    caplog.set_level(logging.INFO)
     import httpx
 
     http_app = server.mcp.streamable_http_app()
@@ -432,13 +526,40 @@ def test_mcp_http_initialize_list_and_render():
             assert not result.get("isError")
             assert result["content"][0]["type"] == "image"
             assert result["content"][0]["mimeType"] == "image/png"
-            process = server._renderer().process
-            for _ in range(2):
+            renderer = server._renderer()
+            process = renderer.process
+            assert process is not None
+            try:
+                for bad_call, expected in (
+                    (
+                        {"method": "plot", "args": [[1, 2], ["private-marker"]]},
+                        "x and y must have the same number of rows.",
+                    ),
+                    (
+                        {"method": "plot", "args": [[1, 2]], "kwargs": {"color": "private-marker"}},
+                        "Matplotlib rejected this call.",
+                    ),
+                ):
+                    config = simple_config()
+                    config["axes"][0]["subplot"] = [1, 2, 2]
+                    config["axes"].append({"subplot": [1, 2, 1], "calls": [{"method": "grid"}, bad_call]})
+                    result = await request("tools/call", {
+                        "name": "create_chart", "arguments": {"config": config, "data": DATA},
+                    })
+                    assert result["isError"]
+                    assert f"axes[1].calls[1] (plot) - {expected}" in result["content"][0]["text"]
+                    assert "private-marker" not in json.dumps(result)
+                    assert renderer.process is process
+
                 await request("ping")
                 result = await request("tools/call", {"name": "create_chart", "arguments": {"config": simple_config(), "data": DATA}})
                 assert not result.get("isError")
-                assert server._renderer().process is process
-            await server._renderer().close()
+                assert result["content"][0]["mimeType"] == "image/png"
+                assert renderer.process is process
+            finally:
+                await renderer.close()
+
+        assert "private-marker" not in caplog.text
 
     asyncio.run(run())
 
