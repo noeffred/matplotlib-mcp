@@ -204,6 +204,37 @@ def test_worker_starts_with_enforced_limit_and_single_blas_thread():
     asyncio.run(run())
 
 
+def test_oversized_svg_rejection_keeps_the_worker_available(monkeypatch):
+    start = asyncio.create_subprocess_exec
+
+    async def start_with_small_reply_limit(executable, *args, **kwargs):
+        return await start(
+            executable, "-c",
+            "from matplotlib_mcp import worker; worker.MAX_REPLY_BYTES = 4096; worker.main()",
+            **kwargs,
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start_with_small_reply_limit)
+
+    async def run():
+        renderer = Renderer()
+        monkeypatch.setattr(server, "_renderer", lambda: renderer)
+        try:
+            with pytest.raises(rendering.InputError, match="rendered SVG exceeds the response limit"):
+                await server._create_chart_tool(simple_config(), DATA, format="svg")
+            process = renderer.process
+            assert process is not None
+            config = simple_config()
+            config["figure"] = {"figsize": [1, 1], "dpi": 20, "tight_layout": False}
+            result = await server._create_chart_tool(config, DATA)
+            assert result.content[0].mimeType == "image/png"
+            assert renderer.process is process
+        finally:
+            await renderer.close()
+
+    asyncio.run(run())
+
+
 async def _request(middleware, body, disconnect=None):
     sent = []
     delivered = False

@@ -52,7 +52,7 @@ class RenderSettings:
 
 
 SETTINGS = RenderSettings.from_env()
-# Limit IPC even when validation settings are disabled. PNG data is base64 encoded.
+# Limit IPC even when validation settings are disabled. Chart data is base64 encoded.
 MAX_REPLY_BYTES = 12 * 1024 * 1024
 _logger = logging.getLogger("matplotlib_mcp.access")
 
@@ -96,7 +96,7 @@ class Renderer:
                 await self.close()
             raise
 
-    async def render(self, config: dict[str, Any], data: dict[str, Any]) -> Any:
+    async def render(self, config: dict[str, Any], data: dict[str, Any], *, format: str = "png") -> tuple[bytes, dict[str, Any]]:
         if self.waiting >= self.settings.queue_size:
             raise RenderError("renderer is busy; retry later")
         self.waiting += 1
@@ -115,7 +115,7 @@ class Renderer:
                     await self._start()
                 process = self.process
                 assert process is not None and process.stdin and process.stdout
-                request = json.dumps({"config": config, "data": data}, separators=(",", ":"))
+                request = json.dumps({"config": config, "data": data, "format": format}, separators=(",", ":"))
                 process.stdin.write(request.encode() + b"\n")
                 await process.stdin.drain()
                 reply = await process.stdout.readline()
@@ -130,7 +130,7 @@ class Renderer:
                     if result.get("fatal"):
                         await self.close()
                     raise RenderError(result["error"])
-                return base64.b64decode(result["png"], validate=True), result["metadata"]
+                return base64.b64decode(result["image"], validate=True), result["metadata"]
         except asyncio.CancelledError:
             category = "cancelled"
             await self.close()

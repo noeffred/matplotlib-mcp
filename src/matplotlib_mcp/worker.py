@@ -20,11 +20,12 @@ from .supervisor import MAX_REPLY_BYTES
 def _handle(line: bytes) -> tuple[str, bool]:
     try:
         request = json.loads(line)
-        png, metadata = create_chart(request["config"], request["data"])
-        reply = json.dumps({"png": base64.b64encode(png).decode("ascii"),
+        format = request["format"]
+        image, metadata = create_chart(request["config"], request["data"], format=format)
+        reply = json.dumps({"image": base64.b64encode(image).decode("ascii"),
                             "metadata": metadata}, separators=(",", ":"))
         if len(reply) + 1 >= MAX_REPLY_BYTES:
-            raise InputError("rendered PNG exceeds the response limit")
+            raise InputError(f"rendered {format.upper()} exceeds the response limit")
         return reply, False
     except MemoryError:
         return '{"error":"renderer memory limit exceeded; simplify the chart","fatal":true}', True

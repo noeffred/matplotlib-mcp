@@ -5,6 +5,7 @@ import logging
 import time
 import struct
 from concurrent.futures import ThreadPoolExecutor
+from xml.etree import ElementTree
 
 import pytest
 
@@ -34,6 +35,13 @@ def test_renders_png_with_dimensions_and_metadata():
     metadata = result[1]
     assert metadata["width"] == 240
     assert metadata["height"] == 160
+
+
+def test_svg_rejects_an_invalid_xml_character_in_a_label():
+    config = simple_config()
+    config["figure"]["suptitle"] = "label with a NUL\x00"
+    with pytest.raises(ValueError, match="SVG labels and artist options must use valid XML characters"):
+        rendering.create_chart(config, DATA, format="svg")
 
 
 @pytest.mark.parametrize("data", [
@@ -464,10 +472,10 @@ def test_chart_tool_keeps_event_loop_responsive(monkeypatch):
         started, release = asyncio.Event(), asyncio.Event()
 
         class FakeRenderer:
-            async def render(self, config, data):
+            async def render(self, config, data, *, format):
                 started.set()
                 await release.wait()
-                return b"png", {"width": 1}
+                return b"png", {"width": 1, "mimeType": "image/png"}
 
         monkeypatch.setattr(server, "_renderer", lambda: FakeRenderer())
         task = asyncio.create_task(server._create_chart_tool({}, {}))
@@ -504,7 +512,12 @@ def test_mcp_http_initialize_list_and_render(caplog):
                 "clientInfo": {"name": "test-client", "version": "1"},
             })
             assert initialized["serverInfo"]["name"] == "Matplotlib Charts"
-            assert {tool["name"] for tool in (await request("tools/list"))["tools"]} == {"create_chart", "list_chart_types"}
+            tools = {tool["name"]: tool for tool in (await request("tools/list"))["tools"]}
+            assert tools.keys() == {"create_chart", "list_chart_types"}
+            schema = tools["create_chart"]["inputSchema"]
+            assert set(schema["required"]) == {"config", "data"}
+            assert schema["properties"]["format"]["default"] == "png"
+            assert set(schema["properties"]["format"]["enum"]) == {"png", "svg"}
 
             overview = await request("tools/call", {"name": "list_chart_types"})
             assert not overview.get("isError")
@@ -528,10 +541,75 @@ def test_mcp_http_initialize_list_and_render(caplog):
             assert (metadata["width"], metadata["height"]) == struct.unpack(">II", png[16:24])
             assert text["type"] == "text"
             assert json.loads(text["text"]) == metadata
+            explicit_png = await request("tools/call", {
+                "name": "create_chart", "arguments": {**arguments, "format": "png"},
+            })
+            assert explicit_png == result
+
             renderer = server._renderer()
             process = renderer.process
             assert process is not None
             try:
+                svg = "{http://www.w3.org/2000/svg}"
+                href = "{http://www.w3.org/1999/xlink}href"
+                for chart_type in ("plot", "imshow"):
+                    detail = await request("tools/call", {
+                        "name": "list_chart_types", "arguments": {"name": chart_type},
+                    })
+                    payload = json.loads(detail["content"][0]["text"])["example_payload"]
+                    result = await request("tools/call", {
+                        "name": "create_chart", "arguments": {**payload, "format": "svg"},
+                    })
+                    assert not result.get("isError"), result
+                    image, text = result["content"]
+                    assert image["type"] == "image"
+                    assert image["mimeType"] == "image/svg+xml"
+                    metadata = result["structuredContent"]
+                    assert json.loads(text["text"]) == metadata
+                    assert metadata["mimeType"] == "image/svg+xml"
+                    assert (metadata["width"], metadata["height"]) == (800, 500)
+                    root = ElementTree.fromstring(base64.b64decode(image["data"], validate=True))
+                    assert root.tag == f"{svg}svg"
+                    assert (root.attrib["width"], root.attrib["height"]) == ("576pt", "360pt")
+                    axes = root.find(f".//{svg}g[@id='axes_1']")
+                    assert axes is not None
+                    assert axes.find(f".//{svg}path") is not None
+                    raster_images = root.findall(f".//{svg}image")
+                    if chart_type == "plot":
+                        assert any(
+                            group.attrib.get("id", "").startswith("line2d_")
+                            and group.find(f"{svg}path[@clip-path]") is not None
+                            for group in axes.iter(f"{svg}g")
+                        )
+                        assert not raster_images
+                    else:
+                        heatmap = axes.find(f".//{svg}image")
+                        assert heatmap is not None
+                        for raster_image in raster_images:
+                            mime_prefix, encoded = raster_image.attrib[href].split(",", 1)
+                            assert mime_prefix == "data:image/png;base64"
+                            assert base64.b64decode(encoded).startswith(b"\x89PNG\r\n\x1a\n")
+                    assert renderer.process is process
+
+                result = await request("tools/call", {
+                    "name": "create_chart", "arguments": {**arguments, "format": "private-marker"},
+                })
+                assert result["isError"]
+                assert "format must be 'png' or 'svg'" in result["content"][0]["text"]
+                assert "private-marker" not in json.dumps(result)
+
+                for key, option in (("url", "private-marker"), ("urls", ["private-marker"])):
+                    config = simple_config()
+                    config["axes"][0]["calls"].append({
+                        "method": "set_title", "args": ["Title"], "kwargs": {"fontdict": {key: option}},
+                    })
+                    result = await request("tools/call", {
+                        "name": "create_chart", "arguments": {"config": config, "data": DATA, "format": "svg"},
+                    })
+                    assert result["isError"]
+                    assert "SVG output does not support artist hyperlinks" in result["content"][0]["text"]
+                    assert "private-marker" not in json.dumps(result)
+
                 for bad_call, expected in (
                     (
                         {"method": "plot", "args": [[1, 2], ["private-marker"]]},

@@ -179,7 +179,7 @@ the decoded `example_payload` object as the arguments to `create_chart`.
 The `imshow` example shows a colorbar and the `scatter` example uses named data
 references in both positional and keyword arguments.
 
-`create_chart` accepts a `config` and one `data` object. Config supports optional `theme` (boolean, default `true`), `figure`, and required `axes`. Its configuration uses Matplotlib method names and their `args`/`kwargs`:
+`create_chart` accepts a `config`, one `data` object, and an optional top-level `format`. The supported formats are `"png"` (default) and `"svg"`. Config supports optional `theme` (boolean, default `true`), `figure`, and required `axes`. Its configuration uses Matplotlib method names and their `args`/`kwargs`:
 
 ```json
 {
@@ -238,12 +238,36 @@ The renderer dispatches only registered 2D `Axes` methods and setup methods. It 
 
 ### Results and errors
 
-`create_chart` returns the PNG as an MCP image block in `content`. Clients can read `mimeType`, `width`, `height`, `rows`, `dataBytes`, and `plotCalls` from `structuredContent`. The same metadata is available as JSON in the companion text block for clients that read `content`.
+`create_chart` returns a base64-encoded MCP image block in `content` with MIME type `image/png` or `image/svg+xml`. Clients can read `mimeType`, `width`, `height`, `rows`, `dataBytes`, and `plotCalls` from `structuredContent`. The same metadata is available as JSON in the companion text block for clients that read `content`. For SVG, `width` and `height` are nominal pixel dimensions calculated from `figure.figsize` and `figure.dpi`. The SVG canvas itself is expressed in points (72 points per inch).
 
 When a chart call fails, the MCP error identifies the call using zero-based
 `axes[i].calls[j]` list positions and includes the method if it is allowed.
 For example, `axes[1].calls[2] (plot) - x and y must have the same number of rows.`
 points to the third call in the second entry in `config.axes`.
+
+### SVG examples
+
+SVG can combine vector graphics and embedded raster layers. Lines, markers, axes, and labels generally remain vector. Image-based methods such as `imshow` and artists drawn with `rasterized: true` embed pixel-based layers. SVG requests reject `url` and `urls` in nested artist options and require valid XML characters in labels and artist options.
+
+Pass the `list_chart_types(name="plot")` example payload to `create_chart` with `"format": "svg"`. The line, markers, axes, and labels are vector graphics.
+
+```json
+{
+  "format": "svg",
+  "config": {"axes": [{"calls": [{"method": "plot", "args": [{"$data": "x"}, {"$data": "y"}, "o-"]}]}]},
+  "data": {"format": "columns", "values": {"x": [0, 1, 2, 3], "y": [1, 3, 2, 4]}}
+}
+```
+
+The `list_chart_types(name="imshow")` example embeds the heatmap as a PNG within the SVG. The axis lines and tick labels remain vector graphics.
+
+```json
+{
+  "format": "svg",
+  "config": {"axes": [{"calls": [{"method": "imshow", "args": [{"$data": "matrix"}], "kwargs": {"cmap": "viridis"}, "colorbar": true}]}]},
+  "data": {"format": "columns", "values": {"matrix": [[1, 2, 3], [2, 4, 6], [3, 6, 9]]}}
+}
+```
 Error messages omit chart data and native exception text.
 
 ## Limits
@@ -293,7 +317,7 @@ Production requires Linux with `RLIMIT_AS`. Use positive integers for these sett
 | `RENDER_JSON_TOKENS` | 250000 | HTTP JSON structural-token budget, checked before decoding |
 | `RENDER_JSON_DEPTH` | 64 | HTTP JSON nesting limit, checked before decoding |
 
-OpenBLAS, OpenMP, MKL, and NumExpr thread counts are set to one in the renderer environment. Memory allocation failures, native process exits, and deadlines return safe MCP tool errors. Cancellation kills and reaps an active renderer; cancelled waiting requests release their queue capacity. Disconnect detection depends on transport delivery, so the deadline also bounds work after an undetected disconnect. Shutdown reaps the renderer. PNG responses have a separate 12 MiB encoded IPC ceiling.
+OpenBLAS, OpenMP, MKL, and NumExpr thread counts are set to one in the renderer environment. Memory allocation failures, native process exits, and deadlines return safe MCP tool errors. Cancellation kills and reaps an active renderer; cancelled waiting requests release their queue capacity. Disconnect detection depends on transport delivery, so the deadline also bounds work after an undetected disconnect. Shutdown reaps the renderer. PNG and SVG responses share a 12 MiB encoded IPC ceiling.
 
 Queue or body-buffer saturation returns HTTP **429**, and queue expiration returns HTTP **503**, each with `Retry-After: 1`. These failures occur before MCP tool dispatch. Clients must check HTTP errors as well as MCP `isError`, allow more than 40 seconds for the configured maximum queue-plus-render interval, and retry transient busy errors with backoff. Reducing chart complexity is appropriate for validation, memory, or render-deadline errors. Small ping and catalog calls bypass the chart queue. All bodies over 8 KiB share admission before audit or MCP JSON parsing, so large control requests cannot retain concurrent decoded trees. A linear scan bounds JSON containers, separators, string starts, and nesting before either decoder allocates objects; exceeding that structural budget returns HTTP 413. Quoted contents and escaped quotes are handled without constructing decoded strings. Total in-flight requests are bounded to `RENDER_QUEUE_SIZE + 8`, with at most `RENDER_QUEUE_SIZE + 4` simultaneous body readers.
 
@@ -314,9 +338,10 @@ With the server running and `MCP_API_KEY` set to the same value in your client t
 
 ```sh
 python examples/test_client.py
+python examples/test_client.py --format svg --output chart.svg
 ```
 
-Use `--url` to select another MCP endpoint or `--output` to choose where the client saves its PNG preview.
+Use `--url` to select another MCP endpoint. The client saves to `/tmp/chart-preview.png` or `/tmp/chart-preview.svg` by default. Use `--output` to choose a path.
 
 Use the repeatable load client against a disposable container with `MCP_API_KEY` set in your client environment:
 
