@@ -1,0 +1,7 @@
+colors:
+  palette: ["#466BFF", "#F66124", "#009B8E", "#9150FF", "#E73587"]
+  figure_background: "#FBFCFF"
+  axes_background: "#FFFFFF"
+  text: "#162143"
+  axes: "#D7E1F2"
+  grid: "#E7EDF8"

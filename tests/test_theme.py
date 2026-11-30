@@ -4,6 +4,7 @@ import io
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from xml.etree import ElementTree
 
 import matplotlib
 from matplotlib import font_manager
@@ -34,7 +35,10 @@ def corporate_theme(tmp_path):
 def test_optional_default_and_explicit_missing_file(tmp_path, monkeypatch):
     monkeypatch.delenv("MCP_THEME_PATH", raising=False)
     monkeypatch.setattr(theme, "DEFAULT_THEME_PATH", tmp_path / "missing.yaml")
-    assert not theme.load_theme().configured
+    loaded = theme.load_theme()
+    assert loaded.builtin and not loaded.configured
+    example = Path(__file__).resolve().parents[1] / "examples/theme/cobalt-tangerine.yaml"
+    assert loaded.settings["colors"] == yaml.safe_load(example.read_text())["colors"]
     with pytest.raises(RuntimeError, match="does not exist"):
         theme.load_theme(tmp_path / "missing.yaml")
     monkeypatch.setenv("MCP_THEME_PATH", str(tmp_path / "missing.yaml"))
@@ -146,7 +150,7 @@ def test_render_applies_defaults_and_explicit_overrides(tmp_path, monkeypatch):
 
 def test_opt_out_concurrency_and_restoration_after_failure(tmp_path, monkeypatch):
     config = simple_config()
-    baseline = rendering._render(config, rendering._prepare_data(DATA)[0])[0]
+    baseline = rendering._render({**config, "theme": False}, rendering._prepare_data(DATA)[0])[0]
     monkeypatch.setattr(rendering, "THEME", corporate_theme(tmp_path))
     before = matplotlib.rcParams.copy()
     with pytest.raises(rendering.InputError):
@@ -170,6 +174,28 @@ def test_no_theme_flag_preserves_original_rendering(monkeypatch):
     monkeypatch.setattr(rendering, "THEME", theme.Theme())
     config = simple_config()
     assert rendering.create_chart(config, DATA)[0] == rendering.create_chart({**config, "theme": False}, DATA)[0]
+
+
+@pytest.mark.parametrize("method", ["bar", "barh"])
+def test_builtin_rounds_each_bar_and_honors_opt_out(method, tmp_path, monkeypatch):
+    monkeypatch.delenv("MCP_THEME_PATH", raising=False)
+    monkeypatch.setattr(theme, "DEFAULT_THEME_PATH", tmp_path / "missing.yaml")
+    monkeypatch.setattr(rendering, "THEME", theme.load_theme())
+    config = simple_config(method, [[0, 1, 2], [4, -2, 0.1]])
+
+    def paths():
+        svg, _ = rendering.create_chart(config, DATA, format="svg")
+        return [(p.get("style", "").lower(), p.get("d", "")) for p in
+                ElementTree.fromstring(svg).iter("{http://www.w3.org/2000/svg}path")]
+
+    drawn = paths()
+    for color in rendering.THEME.settings["colors"]["palette"][:3]:
+        assert any(color.lower() in style and "Q" in d for style, d in drawn)
+
+    config["axes"][0]["calls"][0]["kwargs"] = {"color": "#123456"}
+    assert sum("#123456" in style and "Q" in d for style, d in paths()) == 3
+    config["theme"] = False
+    assert sum("#123456" in style and "Q" not in d for style, d in paths()) == 3
 
 
 @pytest.mark.parametrize("value", [None, "true", 1, {}, []])

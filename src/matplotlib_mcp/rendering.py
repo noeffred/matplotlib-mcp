@@ -30,6 +30,9 @@ logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.patches import BoxStyle
+from matplotlib.patheffects import AbstractPathEffect
+from matplotlib.transforms import IdentityTransform
 
 from .complexity import Budget
 from .errors import InputError
@@ -453,6 +456,21 @@ def _validate_config(config: Any) -> tuple[dict[str, Any], int, int, int]:
     return config, width, height, calls_total
 
 
+class _RoundedBar(AbstractPathEffect):
+    """Round the painted rectangle after layout, preserving its container and data limits."""
+
+    box = BoxStyle.Round(pad=0, rounding_size=1)
+
+    def draw_path(self, renderer, gc, tpath, affine, rgbFace=None):
+        bounds = tpath.get_extents(affine)
+        x, y, width, height = bounds.bounds
+        if np.isfinite(bounds.bounds).all() and width > 0 and height > 0:
+            radius = min(renderer.points_to_pixels(5), width / 2, height / 2)
+            tpath = self.box(x, y, width, height, radius)
+            affine = IdentityTransform()
+        renderer.draw_path(gc, tpath, affine, rgbFace)
+
+
 def _render(config: dict[str, Any], data: dict[str, list[Any]], *, format: str = "png") -> tuple[bytes, int, int]:
     svg = format == "svg"
     rc = THEME.rc if config.get("theme", True) else {}
@@ -467,6 +485,7 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]], *, format: str =
         budget = Budget(LIMITS)
         for axis_index, axis in enumerate(config["axes"]):
             calls = []
+            styled = THEME.builtin and config.get("theme", True) and axis.get("projection", "rectilinear") == "rectilinear"
             for call_index, call in enumerate(axis["calls"]):
                 name = call["method"]
                 location = f"axes[{axis_index}].calls[{call_index}] ({name})"
@@ -474,7 +493,7 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]], *, format: str =
                     args = _resolve(call.get("args", []), data, cache, allow_links=not svg)
                     kwargs = _resolve(_validate_kwargs(name, call.get("kwargs", {})), data, cache, allow_links=not svg)
                     _validate_call_resources(name, args, kwargs)
-                    budget.charge(name, args, kwargs)
+                    budget.charge(name, args, kwargs, rounded_bars=styled)
                     # Check the explicit x, y[, fmt] form. Other plot forms are parsed by Matplotlib.
                     if (
                         name == "plot"
@@ -485,7 +504,7 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]], *, format: str =
                     ):
                         raise InputError("x and y must have the same number of rows.")
                 calls.append((location, call, args, kwargs))
-            prepared.append(calls)
+            prepared.append((calls, styled))
         figure_cfg = config.get("figure", {})
         figsize = figure_cfg.get("figsize", [8, 5])
         dpi = figure_cfg.get("dpi", 100)
@@ -493,19 +512,31 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]], *, format: str =
             fig = Figure(figsize=figsize, dpi=dpi, facecolor=figure_cfg.get("facecolor"))
             FigureCanvasAgg(fig)
         try:
-            for axis_index, (axes_cfg, calls) in enumerate(zip(config["axes"], prepared)):
+            for axis_index, (axes_cfg, (calls, styled)) in enumerate(zip(config["axes"], prepared)):
                 nr, nc, index = axes_cfg.get("subplot", [1, 1, 1])
                 with _error_context(
                     f"axes[{axis_index}]",
                     hint="Matplotlib could not create the subplot. Check its settings.",
                 ):
                     ax = fig.add_subplot(nr, nc, index, projection=axes_cfg.get("projection"))
+                methods = [call["method"] for _, call, _, _ in calls]
+                if styled and "grid" not in methods and any(m in {"plot", "bar", "barh"} for m in methods):
+                    ax.grid(True, axis="x" if "barh" in methods else "y")
+                single_bar_series = methods.count("bar") + methods.count("barh") == 1
                 for location, call, args, kwargs in calls:
                     with _error_context(
                         location,
                         hint="Matplotlib rejected this call. Check the arguments and options in list_chart_types.",
                     ):
                         result = getattr(ax, call["method"])(*args, **kwargs)
+                        if styled and call["method"] in {"bar", "barh"}:
+                            palette = THEME.settings["colors"]["palette"]
+                            categorical = single_bar_series and "color" not in kwargs and "label" not in kwargs
+                            effect = _RoundedBar()
+                            for index, bar in enumerate(result.patches):
+                                if categorical:
+                                    bar.set_facecolor(palette[index % len(palette)])
+                                bar.set_path_effects([effect])
                         if call.get("colorbar", False):
                             target = result
                             if isinstance(result, tuple):

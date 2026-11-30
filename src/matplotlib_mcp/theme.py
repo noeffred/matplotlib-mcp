@@ -1,4 +1,4 @@
-"""Load administrator-provided corporate styling and fonts at startup."""
+"""Load the built-in chart style or an administrator-provided theme at startup."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ class Theme:
     rc: dict[str, Any] = field(default_factory=dict)
     settings: dict[str, Any] = field(default_factory=dict)
     configured: bool = False
+    builtin: bool = False
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -56,13 +57,23 @@ def load_theme(path: str | Path | None = None) -> Theme:
         try:
             contents = source.read_text(encoding="utf-8")
         except FileNotFoundError:
-            if not explicit:
-                return Theme()
-            raise ValueError("theme file does not exist") from None
+            if explicit:
+                raise ValueError("theme file does not exist") from None
+            source = Path(__file__).with_name("cobalt-tangerine.yaml")
+            contents = source.read_text(encoding="utf-8")
+            builtin = True
+        else:
+            builtin = False
         document = _mapping(yaml.safe_load(contents), {"colors", "font"}, "theme")
         colors = _mapping(document.get("colors", {}), {*_COLOR_PARAMS, "palette"}, "colors")
         font = _mapping(document.get("font", {}), {"family", "size", "weight", "style", "files"}, "font")
         rc: dict[str, Any] = {}
+        if builtin:
+            rc.update({
+                "axes.spines.top": False, "axes.spines.right": False, "axes.spines.left": False,
+                "axes.axisbelow": True, "xtick.major.size": 0, "ytick.major.size": 0,
+                "xtick.major.pad": 7, "ytick.major.pad": 7, "font.size": 10.5,
+            })
         for name, value in colors.items():
             if name == "palette":
                 if not isinstance(value, list) or not value:
@@ -116,7 +127,7 @@ def load_theme(path: str | Path | None = None) -> Theme:
         # Run Matplotlib's own validators without changing process-wide defaults.
         validated = matplotlib.RcParams(rc)
         settings = {"colors": dict(colors), "font": {key: value for key, value in font.items() if key != "files"}}
-        return Theme(dict(validated), settings, True)
+        return Theme(dict(validated), settings, configured=not builtin, builtin=builtin)
     except (OSError, UnicodeError, ValueError, yaml.YAMLError, RecursionError, OverflowError) as exc:
         # YAML parser errors may contain complete source lines, including paths.
         message = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, yaml.YAMLError) else "file is unreadable or malformed YAML"

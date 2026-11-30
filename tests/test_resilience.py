@@ -55,6 +55,8 @@ def test_broadcast_bars_and_budget_boundaries():
     budget = Budget(replace(rendering.LIMITS, artists=6, geometry=24))
     budget.charge("bar", [[1, 2], 1], {})
     assert budget.artists == 6 and budget.geometry == 24
+    with pytest.raises(server.InputError, match="geometry"):
+        Budget(budget.limits).charge("bar", [[1, 2], 1], {}, rounded_bars=True)
     with pytest.raises(server.InputError, match="artists"):
         budget.charge("bar", [[1], [1]], {})
 
