@@ -79,11 +79,18 @@ Pass other settings with `-e`, including `MCP_ALLOWED_HOSTS` when accessing
 the server through a different hostname or reverse proxy. Supply the API key
 at runtime; do not include it in the image.
 
-## Corporate themes and fonts
+## Default theme and corporate styling
 
-The server optionally loads `/etc/matplotlib-mcp/theme.yaml` once at startup.
-Set `MCP_THEME_PATH` to select another YAML file. An absent default file keeps
-the existing appearance; an explicitly selected missing file or an invalid
+The built-in Cobalt & Tangerine theme uses a near-white canvas, open axes and a five-color
+palette. Line and bar charts get light grid lines. Rectilinear vertical and horizontal bars
+get rounded corners automatically in PNG and SVG. A single unlabeled bar series cycles
+through the palette by category. Separate bar series use one color per series.
+Set `config.theme` to `false` for standard Matplotlib styling.
+
+![Default Cobalt & Tangerine line, bar, and pie charts](examples/cobalt-tangerine.png)
+
+An administrator theme at `/etc/matplotlib-mcp/theme.yaml` replaces the built-in style.
+Set `MCP_THEME_PATH` to select another YAML file. An explicitly selected missing file or an invalid
 theme prevents startup. Theme and font changes require a container restart
 (or a server restart when running locally). Keep mounted theme files and fonts
 unchanged while the service runs: replacement renderer processes read them again.

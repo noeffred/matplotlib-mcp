@@ -79,7 +79,7 @@ class Budget:
     geometry: int = 0
     work: int = 0
 
-    def charge(self, method: str, args: list[Any], kwargs: dict[str, Any]) -> None:
+    def charge(self, method: str, args: list[Any], kwargs: dict[str, Any], *, rounded_bars: bool = False) -> None:
         n = max(1, sum(_size(arg) for arg in args) + _size(kwargs))
         first = args[0] if args else next(iter(kwargs.values()), [])
         count = max(1, _size(first))
@@ -93,6 +93,10 @@ class Budget:
             except ValueError:
                 raise InputError("bar inputs must have broadcast-compatible shapes") from None
             artists, geometry = count * 3, count * 12
+            if rounded_bars:
+                # The rounded outline has 14 vertices in place of a rectangle's 5.
+                geometry += count * 9
+                work += count * 9
         elif method == "pie":
             validate_autopct(kwargs.get("autopct", args[4] if len(args) > 4 else None), self.limits.label_chars)
             artists = count * 4
