@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import difflib
 import inspect
 import io
 import json
@@ -36,7 +37,7 @@ from matplotlib.transforms import IdentityTransform
 
 from .complexity import Budget
 from .errors import InputError
-from .registry import PLOT_EXAMPLES, PLOT_METHODS, SETUP_METHODS, SUBPLOTS_EXAMPLE
+from .registry import CATALOG_ALIASES, PLOT_EXAMPLES, PLOT_METHODS, SETUP_METHODS, SUBPLOTS_EXAMPLE
 from .theme import load_theme
 
 
@@ -287,6 +288,19 @@ def _error_context(location: str, *, hint: str | None = None) -> Iterator[None]:
         raise InputError(f"{location} - {hint}") from None
 
 
+def _suggestion(name: Any, known: list[str]) -> str:
+    """Name a registered method close to an unknown one. Never echoes the request."""
+    if not isinstance(name, str):
+        return ""
+    key = name.lower()
+    if f"set_{key}" in SETUP_METHODS:
+        match = f"set_{key}"
+    else:
+        close = difflib.get_close_matches(key, [*known, *CATALOG_ALIASES], n=1, cutoff=0.7)
+        match = CATALOG_ALIASES.get(close[0], close[0]) if close else None
+    return f" Did you mean '{match}'?" if match else ""
+
+
 def _validate_kwargs(method: str, kwargs: Any) -> dict[str, Any]:
     if not isinstance(kwargs, dict):
         raise InputError("call kwargs must be an object")
@@ -362,7 +376,11 @@ def _positive_finite_number(value: Any) -> bool:
 
 def _validate_config(config: Any) -> tuple[dict[str, Any], int, int, int]:
     if not isinstance(config, dict) or set(config) - {"figure", "axes", "theme"} or "axes" not in config:
-        raise InputError("config must contain axes and optional figure and theme settings")
+        raise InputError(
+            "config must contain axes and optional figure and theme settings. "
+            'Add titles and labels as axes calls such as {"method":"set_title","args":["Title"]}, '
+            "or set figure.suptitle."
+        )
     if not isinstance(config.get("theme", True), bool):
         raise InputError("config.theme must be boolean")
     _check_limit(_count_leaves(config), LIMITS.array_elements, "configuration element count")
@@ -402,7 +420,10 @@ def _validate_config(config: Any) -> tuple[dict[str, Any], int, int, int]:
         axis_location = f"axes[{axis_index}]"
         with _error_context(axis_location):
             if not isinstance(axis, dict) or set(axis) - {"subplot", "projection", "calls"}:
-                raise InputError("each axes entry supports subplot, projection, and calls")
+                raise InputError(
+                    "each axes entry supports subplot, projection, and calls. Add titles, labels, ticks, "
+                    'legend, and grid as calls such as {"method":"set_xlabel","args":["Month"]}.'
+                )
             subplot = axis.get("subplot", [1, 1, 1])
             if not isinstance(subplot, list) or len(subplot) != 3 or any(type(v) is not int or v < 1 for v in subplot):
                 raise InputError("subplot must be [nrows, ncols, index] using positive integers")
@@ -430,7 +451,8 @@ def _validate_config(config: Any) -> tuple[dict[str, Any], int, int, int]:
                 raise InputError(f"{location} - each call must be an object")
             method = call.get("method")
             if not isinstance(method, str) or (method not in PLOT_METHODS and method not in SETUP_METHODS):
-                raise InputError(f"{location} - method is not supported. See list_chart_types for allowed methods.")
+                hint = _suggestion(method, [*PLOT_METHODS, *SETUP_METHODS])
+                raise InputError(f"{location} - method is not supported.{hint} See list_chart_types for allowed methods.")
             with _error_context(f"{location} ({method})"):
                 if set(call) - {"method", "args", "kwargs", "colorbar"}:
                     raise InputError("each call supports method, args, kwargs, and optional colorbar")
@@ -441,7 +463,7 @@ def _validate_config(config: Any) -> tuple[dict[str, Any], int, int, int]:
                 if method in SETUP_METHODS:
                     _, maximum, _ = SETUP_METHODS[method]
                     if len(args) > maximum:
-                        raise InputError(f"accepts at most {maximum} positional arguments")
+                        raise InputError(f"accepts at most {maximum} positional arguments; pass other options in kwargs")
                     try:
                         inspect.signature(getattr(Axes, method)).bind(None, *args, **kwargs)
                     except TypeError:
@@ -569,11 +591,18 @@ def _render(config: dict[str, Any], data: dict[str, list[Any]], *, format: str =
 
 def _catalog(name: str | None = None) -> dict[str, Any]:
     if name is None:
-        return {"plot_methods": {name: method.summary for name, method in PLOT_METHODS.items()}}
+        return {
+            "plot_methods": {name: method.summary for name, method in PLOT_METHODS.items()},
+            "setup_methods": {name: list(options) for name, (_, _, options) in SETUP_METHODS.items()},
+        }
+    if isinstance(name, str):
+        # Accept common chart names and return the Matplotlib method they map to.
+        name = CATALOG_ALIASES.get(name.lower(), name.lower())
     if name == "subplots":
         return {"name": name, "example_payload": deepcopy(SUBPLOTS_EXAMPLE)}
     if not isinstance(name, str) or name not in PLOT_METHODS:
-        raise InputError("unknown chart name; call list_chart_types without a name")
+        hint = _suggestion(name, [*PLOT_METHODS, "subplots"])
+        raise InputError(f"unknown chart name.{hint} Use a plot method name or 'subplots'; call list_chart_types without a name to list them.")
 
     method = PLOT_METHODS[name]
     return {

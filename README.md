@@ -177,8 +177,9 @@ Chart requests cannot load font files or supply a theme file.
 
 ## Tools
 
-- `list_chart_types()` returns a `plot_methods` map with one short description per method.
-- `list_chart_types(name="scatter")` returns scatter's input shape, keyword options, native example, and a runnable `example_payload`.
+- `list_chart_types()` returns a `plot_methods` map with one short description per method and a `setup_methods` map with each setup method's keyword options.
+- `list_chart_types(name="scatter")` returns scatter's input shape, keyword options, native example, and a runnable `example_payload`. The `plot` example is a complete line chart with a title, axis labels, month tick labels, a legend, a grid, and one value label; the `create_chart` tool description shows the same example.
+- Common chart names resolve to their Matplotlib method in `list_chart_types` only: `line` → `plot`, `area` → `fill_between`, `column` → `bar`, `histogram` → `hist`, `heatmap` → `imshow`, `donut` → `pie`, `box` → `boxplot`, `violin` → `violinplot`, and `bubble` → `scatter`. The response names the Matplotlib method, and `create_chart` accepts only Matplotlib method names.
 - `list_chart_types(name="subplots")` returns a runnable `example_payload` with two panels.
 
 The catalog returns one MCP text block containing JSON. For a detail response, pass
@@ -238,6 +239,11 @@ Setup calls use the same `method`, `args`, and `kwargs` fields as plot calls.
 | Ticks and tick labels | `set_xticks`, `set_yticks`, `set_xticklabels`, `set_yticklabels` |
 | Grid and legend | `grid`, `legend` |
 | Reference lines and spans | `axhline`, `axvline`, `axhspan`, `axvspan` |
+| Text and value labels | `text`, `annotate` |
+
+`text(x, y, s)` and `annotate(text, xy)` place one label per call. To label each point of a line, add one call per point, for example `{"method":"annotate","args":["397",[4,397]],"kwargs":{"xytext":[0,6],"textcoords":"offset points","ha":"center"}}`. Label strings count toward `MAX_LABEL_CHARS` and each call counts toward `MAX_CALLS`. `annotate` does not accept `arrowprops` or `bbox`.
+
+Validation errors name the Matplotlib method to use instead where one is close, for example `set_title` for `title` or `plot` for `line`. Errors never repeat request values.
 
 See `SETUP_METHODS` in the [registry](src/matplotlib_mcp/registry.py) for accepted keyword options.
 

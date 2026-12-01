@@ -79,7 +79,23 @@ _TRI_X = [0, 1, 0, 1]
 _TRI_Y = [0, 0, 1, 1]
 
 PLOT_EXAMPLES = {
-    "plot": _chart_example("plot", {"x": _X, "y": _Y}, [{"$data": "x"}, {"$data": "y"}, "o-"]),
+    # A complete line chart: also the example in the create_chart tool description.
+    "plot": {
+        "config": {"axes": [{"calls": [
+            {"method": "plot", "args": [{"$data": "month"}, {"$data": "orders"}], "kwargs": {"marker": "o", "label": "Orders"}},
+            {"method": "plot", "args": [{"$data": "month"}, {"$data": "returns"}], "kwargs": {"marker": "o", "label": "Returns"}},
+            {"method": "annotate", "args": ["15", [2, 15]], "kwargs": {"xytext": [0, 6], "textcoords": "offset points", "ha": "center"}},
+            {"method": "set_title", "args": ["Orders and returns"]},
+            {"method": "set_xlabel", "args": ["Month"]},
+            {"method": "set_ylabel", "args": ["Count"]},
+            {"method": "set_xticks", "args": [{"$data": "month"}, {"$data": "month_label"}]},
+            {"method": "legend"},
+            {"method": "grid", "args": [True]},
+        ]}]},
+        "data": {"format": "columns", "values": {
+            "month": [1, 2, 3], "month_label": ["Jan", "Feb", "Mar"], "orders": [12, 15, 11], "returns": [3, 5, 4],
+        }},
+    },
     "scatter": _chart_example(
         "scatter", {"x": _X, "y": _Y, "size": [30, 80, 50, 120], "value": [4, 7, 3, 8]},
         [{"$data": "x"}, {"$data": "y"}], s={"$data": "size"}, c={"$data": "value"}, cmap="viridis",
@@ -194,10 +210,27 @@ SETUP_METHODS: dict[str, tuple[int, int, tuple[str, ...]]] = {
     "set_yticks": (1, 2, ("ticks", "labels", "minor")),
     "set_xticklabels": (1, 1, ("labels", "fontdict", "minor", "fontfamily", "fontsize", "color", "rotation")),
     "set_yticklabels": (1, 1, ("labels", "fontdict", "minor", "fontfamily", "fontsize", "color", "rotation")),
-    "grid": (0, 0, ("visible", "which", "axis", "color", "linestyle", "linewidth", "alpha")),
+    "grid": (0, 1, ("visible", "which", "axis", "color", "linestyle", "linewidth", "alpha")),
     "legend": (0, 2, ("labels", "loc", "ncols", "fontsize", "frameon", "title", "alignment", "borderpad", "labelspacing", "handlelength", "handletextpad", "columnspacing", "markerscale", "markerfirst", "framealpha", "facecolor", "edgecolor", "mode", "bbox_to_anchor")),
     "axhline": (0, 1, ("y", "xmin", "xmax", "color")),
     "axvline": (0, 1, ("x", "ymin", "ymax", "color")),
     "axhspan": (2, 2, ("xmin", "xmax", "ymin", "ymax", "color")),
     "axvspan": (2, 2, ("ymin", "ymax", "xmin", "xmax", "color")),
+    # Value labels: text(x, y, s) and annotate(text, xy) take one point per call.
+    "text": (3, 3, ("x", "y", "s", "fontdict", "color", "fontsize", "fontweight", "ha", "va", "rotation", "alpha", "zorder", "clip_on")),
+    "annotate": (2, 2, ("text", "xy", "xytext", "xycoords", "textcoords", "color", "fontsize", "fontweight", "ha", "va", "rotation", "alpha", "zorder", "annotation_clip")),
+}
+
+# Common chart names that clients ask for. Only list_chart_types resolves them;
+# create_chart accepts Matplotlib method names alone.
+CATALOG_ALIASES = {
+    "line": "plot",
+    "area": "fill_between",
+    "column": "bar",
+    "histogram": "hist",
+    "heatmap": "imshow",
+    "donut": "pie",
+    "box": "boxplot",
+    "violin": "violinplot",
+    "bubble": "scatter",
 }

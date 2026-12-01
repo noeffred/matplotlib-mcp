@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 import pytest
 
 from matplotlib_mcp import rendering, server
-from matplotlib_mcp.registry import PLOT_METHODS
+from matplotlib_mcp.registry import CATALOG_ALIASES, PLOT_EXAMPLES, PLOT_METHODS, SETUP_METHODS
 
 
 DATA = {"format": "columns", "values": {"x": [1, 2, 3], "y": [2, 4, 3]}}
@@ -55,10 +55,129 @@ def test_accepts_each_fresh_data_format(data):
     assert (width, height) == (240, 160)
 
 
-def test_catalog_overview_only_lists_method_names_and_descriptions():
+def test_catalog_overview_lists_plot_and_setup_methods():
     assert rendering._catalog() == {
         "plot_methods": {name: method.summary for name, method in PLOT_METHODS.items()},
+        "setup_methods": {name: list(options) for name, (_, _, options) in SETUP_METHODS.items()},
     }
+    assert {"set_title", "set_xticks", "legend", "grid", "text", "annotate"} <= set(rendering._catalog()["setup_methods"])
+
+
+@pytest.mark.parametrize(("alias", "method"), [*CATALOG_ALIASES.items(), ("Line", "plot"), ("PLOT", "plot")])
+def test_catalog_resolves_aliases_to_the_matplotlib_method(alias, method):
+    detail = rendering._catalog(alias)
+
+    assert detail["name"] == method
+    assert detail["example_payload"] == PLOT_EXAMPLES[method]
+
+
+@pytest.mark.parametrize("alias", CATALOG_ALIASES)
+def test_create_chart_rejects_aliases_and_suggests_the_method(alias):
+    config = {"axes": [{"calls": [{"method": alias, "args": [{"$data": "x"}, {"$data": "y"}]}]}]}
+
+    with pytest.raises(server.InputError) as error:
+        rendering.create_chart(config, DATA)
+
+    assert str(error.value) == (
+        f"axes[0].calls[0] - method is not supported. Did you mean '{CATALOG_ALIASES[alias]}'? "
+        "See list_chart_types for allowed methods."
+    )
+
+
+@pytest.mark.parametrize(("name", "suggestion"), [
+    ("lien", " Did you mean 'plot'?"),
+    ("histgram", " Did you mean 'hist'?"),
+    ("private-marker", ""),
+])
+def test_unknown_catalog_name_suggests_a_registered_name_without_echoing(name, suggestion):
+    with pytest.raises(server.InputError) as error:
+        rendering._catalog(name)
+
+    assert str(error.value) == (
+        f"unknown chart name.{suggestion} Use a plot method name or 'subplots'; "
+        "call list_chart_types without a name to list them."
+    )
+
+
+@pytest.mark.parametrize(("method", "suggestion"), [
+    ("title", "set_title"),
+    ("xlabel", "set_xlabel"),
+    ("annotation", "annotate"),
+])
+def test_unknown_method_suggests_the_matplotlib_setup_method(method, suggestion):
+    config = {"axes": [{"calls": [{"method": "plot", "args": [[1, 2], [3, 4]]}, {"method": method, "args": ["A"]}]}]}
+
+    with pytest.raises(server.InputError, match=f"calls\\[1\\] - method is not supported. Did you mean '{suggestion}'\\?"):
+        rendering.create_chart(config, DATA)
+
+
+@pytest.mark.parametrize(("config", "expected"), [
+    (
+        {"private-marker": "Title", "axes": [{"calls": [{"method": "plot", "args": [[1, 2]]}]}]},
+        'config must contain axes and optional figure and theme settings. Add titles and labels as axes calls '
+        'such as {"method":"set_title","args":["Title"]}, or set figure.suptitle.',
+    ),
+    (
+        {"axes": [{"private-marker": "Month", "calls": [{"method": "plot", "args": [[1, 2]]}]}]},
+        'axes[0] - each axes entry supports subplot, projection, and calls. Add titles, labels, ticks, legend, '
+        'and grid as calls such as {"method":"set_xlabel","args":["Month"]}.',
+    ),
+    (
+        {"axes": [{"calls": [{"method": "set_title", "args": ["private-marker", "private-marker"]}]}]},
+        "axes[0].calls[0] (set_title) - accepts at most 1 positional arguments; pass other options in kwargs",
+    ),
+])
+def test_misplaced_options_point_to_axes_calls(config, expected):
+    with pytest.raises(server.InputError) as error:
+        rendering.create_chart(config, DATA)
+
+    assert str(error.value) == expected
+
+
+@pytest.mark.parametrize("format", ["png", "svg"])
+def test_text_annotate_and_positional_grid_label_values(format):
+    config = {"axes": [{"calls": [
+        {"method": "plot", "args": [{"$data": "x"}, {"$data": "y"}], "kwargs": {"marker": "o"}},
+        {"method": "grid", "args": [True]},
+        {"method": "text", "args": [1, 2, "2"], "kwargs": {"ha": "center", "va": "bottom", "fontsize": 8}},
+        {"method": "annotate", "args": ["4", [2, 4]], "kwargs": {"xytext": [0, 6], "textcoords": "offset points", "ha": "center"}},
+    ]}]}
+
+    image, metadata = rendering.create_chart(config, DATA, format=format)
+
+    assert metadata["plotCalls"] == 4
+    if format == "svg":
+        # Text is drawn as glyph paths, so count the SVG text groups with and without the two labels.
+        def text_groups(svg):
+            return sum(element.get("id", "").startswith("text_") for element in ElementTree.fromstring(svg).iter())
+
+        unlabelled = {"axes": [{"calls": config["axes"][0]["calls"][:2]}]}
+        assert text_groups(image) == text_groups(rendering.create_chart(unlabelled, DATA, format="svg")[0]) + 2
+    else:
+        assert image.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.parametrize("call", [
+    {"method": "text", "args": [1, 2, "x" * 501]},
+    {"method": "annotate", "args": ["x" * 501, [1, 2]]},
+])
+def test_value_labels_respect_the_label_limit(call):
+    config = {"axes": [{"calls": [call]}]}
+    with pytest.raises(server.InputError, match="MAX_LABEL_CHARS"):
+        rendering.create_chart(config, DATA)
+
+
+@pytest.mark.parametrize("kwargs", [{"arrowprops": {"arrowstyle": "->"}}, {"usetex": True}, {"url": "https://example.com"}])
+def test_annotate_rejects_unlisted_options(kwargs):
+    config = {"axes": [{"calls": [{"method": "annotate", "args": ["A", [1, 2]], "kwargs": kwargs}]}]}
+    with pytest.raises(server.InputError, match="unsupported option"):
+        rendering.create_chart(config, DATA)
+
+
+def test_create_chart_description_shows_the_registered_line_example():
+    tool = server.mcp._tool_manager.get_tool("create_chart")
+
+    assert json.dumps(PLOT_EXAMPLES["plot"], separators=(",", ":")) in tool.description
 
 
 @pytest.mark.parametrize(("call", "data", "expected"), [

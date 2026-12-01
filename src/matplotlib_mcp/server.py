@@ -20,6 +20,7 @@ from pydantic import Field
 
 from . import rendering
 from .errors import InputError
+from .registry import PLOT_EXAMPLES
 from .supervisor import Renderer, RenderError, SETTINGS
 
 
@@ -131,24 +132,32 @@ mcp = FastMCP(
 
 @mcp.tool(structured_output=False)
 def list_chart_types(name: str | None = None) -> TextContent:
-    """List chart names, or get one chart's options and example. Use 'subplots' for a multi-panel example."""
+    """List plot and setup methods, or get one plot method's options and example (for example name='plot').
+
+    Use 'subplots' for a multi-panel example.
+    """
     catalog = rendering._catalog(name)
     return TextContent(type="text", text=json.dumps(catalog, separators=(",", ":")))
 
 
-@mcp.tool(name="create_chart")
+_CREATE_CHART_DESCRIPTION = f"""Render a Matplotlib chart as PNG by default, or set format to 'svg'.
+
+Each axes entry holds a list of calls to native Axes methods: plot methods such as plot or bar, and setup
+methods such as set_title, set_xlabel, set_xticks, legend, grid, text, and annotate. Reference data
+columns with {{"$data": "column"}}. Example line chart with a value label:
+
+{json.dumps(PLOT_EXAMPLES["plot"], separators=(",", ":"))}
+
+For unfamiliar methods, options, or subplots, get example_payload from list_chart_types(name=...).
+"""
+
+
+@mcp.tool(name="create_chart", description=_CREATE_CHART_DESCRIPTION)
 async def _create_chart_tool(
     config: dict[str, Any],
     data: dict[str, Any],
     format: Annotated[str, Field(json_schema_extra={"enum": list(rendering.CHART_MIME_TYPES)})] = "png",
 ) -> CallToolResult:
-    """Render a PNG by default, or set format to 'svg' to render SVG. Example arguments:
-
-    {"config":{"axes":[{"calls":[{"method":"plot","args":[{"$data":"x"},{"$data":"y"}]}]}]},
-     "data":{"format":"columns","values":{"x":[1,2],"y":[2,3]}}}
-
-    For unfamiliar methods, options, or subplots, get example_payload from list_chart_types(name=...).
-    """
     try:
         image, metadata = await _renderer().render(config, data, format=format)
     except RenderError as exc:
